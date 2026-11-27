@@ -2022,10 +2022,10 @@ def fit_emp(df_ppt,
             param_bounds, agent_types=['emp', 'info'],
                            horizon=None, init_t=0,
                            param_0s = None,
-                           maxiter=200, tol=1e-6, n_jobs=-1,
-                           ell_eps=1e-3, optimizer='lbfgsb', n_starts=10,
+                           maxiter=500, tol=1e-6, n_jobs=-1,
+                           ell_eps=1e-3, optimizer='grid', n_starts=25,
                            alpha_bounds=None, seed=None, verbose=True,
-                           n_ell_grid=100, n_beta_grid=100, n_alpha_grid=100):
+                           n_ell_samples=100, n_beta_samples=100, n_alpha_samples=100):
     """
     Parallelized version of fit_emp_model using joblib.
 
@@ -2070,7 +2070,7 @@ def fit_emp(df_ppt,
         `BETA_PRIOR`; see `_fit_ppt`. With `alpha_bounds`, alpha is a third
         grid axis with a uniform prior over `ALPHA_PRIOR` (the bounds' values
         are then unused: they only switch alpha fitting on).
-    n_ell_grid, n_beta_grid, n_alpha_grid : int
+    n_ell_samples, n_beta_samples, n_alpha_samples : int
         Grid sizes for optimizer='grid'.
     n_starts : int
         Starting points for 'lbfgsb': log ell from the N(0, 2) prior over the
@@ -2129,9 +2129,9 @@ def fit_emp(df_ppt,
                     n_starts=n_starts,
                     alpha_bounds=alpha_bounds,
                     seed=np.random.default_rng(seeds[i_type * len(pids) + i_pid]),
-                    n_ell_grid=n_ell_grid,
-                    n_beta_grid=n_beta_grid,
-                    n_alpha_grid=n_alpha_grid,
+                    n_ell_samples=n_ell_samples,
+                    n_beta_samples=n_beta_samples,
+                    n_alpha_samples=n_alpha_samples,
                 )
                 for i_pid, pid in enumerate(pids)
             )
@@ -2145,7 +2145,7 @@ def _fit_ppt(pid, df_ppt, log_ell_bounds, beta_bounds, horizon,
              optimizer='grid', n_starts=10, alpha_bounds=None,
              log_ell_0=None, beta_0=None,
              popsize=15, mutation=(0.5, 1), recombination=0.7, seed=None,
-             n_ell_grid=100, n_beta_grid=100, n_alpha_grid=20):
+             n_ell_samples=100, n_beta_samples=100, n_alpha_samples=100):
     """
     Fit model for a single subject, by multi-start L-BFGS-B ('lbfgsb'),
     differential evolution ('de'), or a Bayesian grid approximation ('grid').
@@ -2228,13 +2228,13 @@ def _fit_ppt(pid, df_ppt, log_ell_bounds, beta_bounds, horizon,
         if agent_type == 'info':
             ells, ell_w = None, np.ones(1)
         else:
-            ells, ell_w = model_ell_grid(n_ell_grid, (agent_type,), log_ell_bounds)
+            ells, ell_w = model_ell_grid(n_ell_samples, (agent_type,), log_ell_bounds)
             ell_w = ell_w[agent_type]
         log_ells = None if ells is None else np.log(ells)
 
         ## beta grid, out to 4 prior sds, with its half-normal prior weights
         loc, scale = BETA_PRIOR
-        betas = np.linspace(beta_bounds[0], min(beta_bounds[1], loc + 4 * scale), n_beta_grid)
+        betas = np.linspace(beta_bounds[0], min(beta_bounds[1], loc + 4 * scale), n_beta_samples)
         beta_w = ell_weights(betas, truncnorm(-loc / scale, np.inf, loc=loc, scale=scale))
 
         ## alpha grid, if fitting: uniform prior on ALPHA_PRIOR, at cell midpoints
@@ -2242,8 +2242,8 @@ def _fit_ppt(pid, df_ppt, log_ell_bounds, beta_bounds, horizon,
         ## a length-1 axis at the design's alpha, so both cases share one path
         if fit_alpha:
             lo, hi = ALPHA_PRIOR
-            alphas = lo + (hi - lo) * (np.arange(n_alpha_grid) + 0.5) / n_alpha_grid
-            alpha_w = np.full(n_alpha_grid, 1 / n_alpha_grid)
+            alphas = lo + (hi - lo) * (np.arange(n_alpha_samples) + 0.5) / n_alpha_samples
+            alpha_w = np.full(n_alpha_samples, 1 / n_alpha_samples)
         else:
             alphas, alpha_w = np.array([design['alpha']]), np.ones(1)
 
