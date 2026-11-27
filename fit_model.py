@@ -9,8 +9,10 @@ can be run headlessly (e.g. under run.sh) rather than in the notebook.
     ## Experiment 6 (rooms): one 2AFC choice between preset rooms per trial
     python fit_model.py --expt rooms --n_arms 3 --optimizer de --log_ell_bounds -4 4
 
-    ## Bayesian fit by grid approximation (priors: log ell ~ N(0, 2), beta ~ N+(0, 10))
-    python fit_model.py --expt rooms --n_arms 3 --optimizer grid --log_ell_bounds -4 4
+    ## the default --optimizer grid: Bayesian fit by grid approximation
+    ## (priors: log ell ~ N(0, 2), beta ~ N+(0, 10)); add --n_alpha_samples 20
+    ## to also fit alpha, uniform over ALPHA_PRIOR
+    python fit_model.py --expt rooms --n_arms 3 --log_ell_bounds -4 4
 
 Writes one row per (id, agent_type) to
   arms:  useful_saves/fits/{n_arms}a{n_outcomes}k_fits.csv
@@ -139,21 +141,22 @@ def main():
     parser.add_argument('--termination_arm', action='store_true')
     parser.add_argument('--log_ell_bounds', type=float, default=None, nargs=2,
                         help='bounds on the fitted log ell (default: unbounded)')
-    parser.add_argument('--optimizer', choices=['lbfgsb', 'de', 'grid'], default='lbfgsb',
-                        help="'lbfgsb': multi-start L-BFGS-B, allows open --log_ell_bounds; "
-                             "'de': differential evolution, needs finite bounds; "
-                             "'grid': Bayesian grid approximation over (log ell, beta[, alpha]).")
+    parser.add_argument('--optimizer', choices=['lbfgsb', 'de', 'grid'], default='grid',
+                        help="'grid' (default): Bayesian grid approximation over (log ell, beta[, alpha]); "
+                             "'lbfgsb': multi-start L-BFGS-B, allows open --log_ell_bounds; "
+                             "'de': differential evolution, needs finite bounds.")
     parser.add_argument('--n_ell_samples', type=int, default= 200, help='log-ell grid size for --optimizer grid')
     parser.add_argument('--n_beta_samples', type=int, default=200, help='beta grid size for --optimizer grid')
-    parser.add_argument('--n_alpha_samples', type=int, default=20,
-                        help='alpha grid size for --optimizer grid with --alpha_bounds '
-                             '(uniform prior over ALPHA_PRIOR; the bounds only switch alpha fitting on)')
+    parser.add_argument('--n_alpha_samples', type=int, default=None,
+                        help='alpha grid size for --optimizer grid; if given, alpha is fitted with a '
+                             'uniform prior over ALPHA_PRIOR (default: not fitted, the design alpha)')
     parser.add_argument('--n_starts', type=int, default=10,
                         help='starting points for --optimizer lbfgsb')
     parser.add_argument('--inv_temp_bounds', type=float, default=(0.001, 100), nargs=2)
     parser.add_argument('--alpha_bounds', type=float, default=None, nargs=2,
-                        help="if given, also fit the agent's Dirichlet alpha within these "
-                             "bounds (default: fixed to the design's alpha)")
+                        help="lbfgsb / de: if given, also fit the agent's Dirichlet alpha within "
+                             "these bounds (default: fixed to the design's alpha). "
+                             "For --optimizer grid use --n_alpha_samples instead")
     parser.add_argument('--seed', type=int, default=None)
     parser.add_argument('--horizon', type=int, default=1,
                         help='planning horizon (arms only; ignored for rooms)')

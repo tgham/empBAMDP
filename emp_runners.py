@@ -2025,7 +2025,7 @@ def fit_emp(df_ppt,
                            maxiter=500, tol=1e-6, n_jobs=-1,
                            ell_eps=1e-3, optimizer='grid', n_starts=25,
                            alpha_bounds=None, seed=None, verbose=True,
-                           n_ell_samples=100, n_beta_samples=100, n_alpha_samples=100):
+                           n_ell_samples=100, n_beta_samples=100, n_alpha_samples=None):
     """
     Parallelized version of fit_emp_model using joblib.
 
@@ -2067,11 +2067,13 @@ def fit_emp(df_ppt,
         'de': differential evolution, which needs finite bounds throughout.
         'grid': Bayesian fit by grid approximation over (log ell, beta), with
         the ell prior `log_ell_prior` and the half-normal beta prior
-        `BETA_PRIOR`; see `_fit_ppt`. With `alpha_bounds`, alpha is a third
+        `BETA_PRIOR`; see `_fit_ppt`. With `n_alpha_samples`, alpha is a third
         grid axis with a uniform prior over `ALPHA_PRIOR` (the bounds' values
         are then unused: they only switch alpha fitting on).
     n_ell_samples, n_beta_samples, n_alpha_samples : int
-        Grid sizes for optimizer='grid'.
+        Grid sizes for optimizer='grid'. n_alpha_samples=None (default) fixes
+        alpha to the design's; an int fits it on that many grid points. The
+        grid ignores `alpha_bounds` (passing it raises).
     n_starts : int
         Starting points for 'lbfgsb': log ell from the N(0, 2) prior over the
         type's slice, beta and alpha uniform over `beta_bounds` / `alpha_bounds`.
@@ -2145,7 +2147,7 @@ def _fit_ppt(pid, df_ppt, log_ell_bounds, beta_bounds, horizon,
              optimizer='grid', n_starts=10, alpha_bounds=None,
              log_ell_0=None, beta_0=None,
              popsize=15, mutation=(0.5, 1), recombination=0.7, seed=None,
-             n_ell_samples=100, n_beta_samples=100, n_alpha_samples=100):
+             n_ell_samples=100, n_beta_samples=100, n_alpha_samples=None):
     """
     Fit model for a single subject, by multi-start L-BFGS-B ('lbfgsb'),
     differential evolution ('de'), or a Bayesian grid approximation ('grid').
@@ -2157,8 +2159,8 @@ def _fit_ppt(pid, df_ppt, log_ell_bounds, beta_bounds, horizon,
     exp(mean log ell)), `nll` the grid's minimum NLL (so `BIC` keeps its
     meaning), plus `log_evidence`, posterior sds, MAP cell, the posterior mass
     in the edge cells, and `_post` (grid axes and log posterior).
-    With `alpha_bounds`, alpha is a third grid axis (uniform prior over
-    `ALPHA_PRIOR`, at cell midpoints; the bounds' values are unused), the
+    With `n_alpha_samples` (None: alpha not fitted), alpha is a third grid
+    axis (uniform prior over `ALPHA_PRIOR`, at cell midpoints), the
     weights become pi(log ell_i) pi(beta_j) pi(alpha_k), and `agent_alpha` is
     its posterior mean, with `alpha_sd` / `alpha_map` / `alpha_edge_mass`.
 
@@ -2190,8 +2192,17 @@ def _fit_ppt(pid, df_ppt, log_ell_bounds, beta_bounds, horizon,
         bounds = [log_ell_bounds, beta_bounds]
     fixed_ell = None if fixed_log_ell is None else np.exp(fixed_log_ell)
     free_ell = len(bounds) == 2
-    fit_alpha = alpha_bounds is not None
-    if fit_alpha:
+    ## grid: alpha is fitted iff n_alpha_samples is given, over ALPHA_PRIOR;
+    ## lbfgsb / de: iff alpha_bounds is given
+    if optimizer == 'grid':
+        if alpha_bounds is not None:
+            raise ValueError("optimizer='grid' takes n_alpha_samples (range ALPHA_PRIOR), not alpha_bounds")
+        fit_alpha = n_alpha_samples is not None
+        if fit_alpha:
+            bounds = bounds + [ALPHA_PRIOR] ## only counted, for BIC
+    else:
+        fit_alpha = alpha_bounds is not None
+    if fit_alpha and optimizer != 'grid':
         alpha_bounds = tuple(float(b) for b in alpha_bounds)
         if not (np.all(np.isfinite(alpha_bounds)) and alpha_bounds[0] > 0):
             raise ValueError(f"alpha_bounds must be finite and positive, got {alpha_bounds}")
