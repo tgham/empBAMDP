@@ -28,7 +28,8 @@ and scoring the held-out block's trials under the fitted parameters. Writes one
 row per (id, agent_type) to the fits path with `_fits.csv` swapped for
 `_loocv.csv`: each fold's fitted parameters, train_nll and test_nll as
 `{col}_block{b}` columns (b = held-out block), plus `test_nll` and
-`n_test_trials` totalled over folds.
+`n_test_trials` totalled over folds. Grid fits score by the posterior
+predictive instead, as `test_nlpd` (with the plug-in score as `test_nll_plugin`).
 """
 
 from emp_runners import fit_emp, nll_emp
@@ -59,7 +60,7 @@ EXPTS = {
 }
 
 
-def loocv_emp(df, fit_kwargs, init_t=0, verbose=True):
+def loocv_emp(df, fit_kwargs, init_t=0, metric = 'acc', verbose=True):
     """Leave-one-block-out cross-validation of `fit_emp`.
 
     For each block b: fit every agent type to all trials outside b, then score
@@ -68,9 +69,10 @@ def loocv_emp(df, fit_kwargs, init_t=0, verbose=True):
     the training fit's parameters and `test_nll`.
 
     Grid fits (optimizer='grid') score block b by the posterior predictive
-    instead, averaging the held-out likelihood over the training posterior:
+    instead, averaging the held-out likelihood over the training posterior,
+    as `test_nlpd` (negative log predictive density):
         p(D_b | D_-b) = sum_g p(theta_g | D_-b) p(D_b | theta_g)
-        test_nll = -logsumexp(log_post_train - NLL_test)
+        test_nlpd = -logsumexp(log_post_train - NLL_test)
     and keep the plug-in score (at the posterior mean) as `test_nll_plugin`.
     """
     blocks = np.sort(df['block'].unique())
@@ -88,12 +90,14 @@ def loocv_emp(df, fit_kwargs, init_t=0, verbose=True):
                 continue
             score_kwargs = dict(alpha=fit['agent_alpha'], horizon=fit_kwargs.get('horizon'), init_t=init_t)
 
+            ## nll of held out trials under
+            
             ## plug-in score at the fitted point; info agent has no ell (NaN once in a DataFrame) -> None
             ell = None if pd.isna(fit['ell']) else fit['ell']
             test_nll = nll_emp(df_test_ppt, ell=ell, beta=fit['beta'], **score_kwargs)
 
             ## grid fit: posterior predictive, averaging the held-out likelihood over the training posterior
-            extra = {}
+            scores = {'test_nll': test_nll}
             if post is not None:
                 ells = None if post['log_ells'] is None else np.exp(post['log_ells'])
                 ## one (ell, beta) grid per alpha, stacked as the posterior's last axis
@@ -102,8 +106,8 @@ def loocv_emp(df, fit_kwargs, init_t=0, verbose=True):
                 nll_test_grid = np.stack([nll_emp(df_test_ppt, ell=ells, beta=post['betas'],
                                                   **{**score_kwargs, 'alpha': a})
                                           for a in alphas], axis=-1)
-                extra['test_nll_plugin'] = test_nll
-                test_nll = float(-logsumexp(post['log_post'] - nll_test_grid))
+                scores = {'test_nlpd': float(-logsumexp(post['log_post'] - nll_test_grid)),
+                          'test_nll_plugin': test_nll}
             ## scored trials, as counted in _fit_ppt
             if df_test_ppt.get('expt', pd.Series(['arms'])).iloc[0] == 'rooms':
                 n_test_trials = len(df_test_ppt)
@@ -112,8 +116,7 @@ def loocv_emp(df, fit_kwargs, init_t=0, verbose=True):
             rows.append({**fit,
                          'block': b,
                          'train_nll': fit['nll'],
-                         'test_nll': test_nll,
-                         **extra,
+                         **scores,
                          'n_test_trials': n_test_trials})
     df_cv = pd.DataFrame(rows).drop(columns=['nll', 'BIC', 'n_trials'])
     return df_cv
@@ -260,22 +263,24 @@ def main():
 
         ## one row per (id, agent_type): each fold's fit and held-out NLL as
         ## `{col}_block{b}` columns (b = held-out block), then the totals over folds
+        ## held-out score: posterior predictive (test_nlpd) for grid fits, plug-in (test_nll) otherwise
+        score_col = 'test_nlpd' if 'test_nlpd' in df_cv.columns else 'test_nll'
         fold_cols = ['log_ell', 'ell', 'beta', 'agent_alpha', 'success',
-                     'train_nll', 'test_nll', 'n_test_trials']
+                     'train_nll', score_col, 'n_test_trials']
         ## grid fits: training evidence, and the plug-in score next to the posterior predictive
         grid_cols = [c for c in ('log_evidence', 'test_nll_plugin') if c in df_cv.columns]
         fold_cols += grid_cols
         keys = ['id', 'agent_type']
         df_wide = df_cv.pivot(index=keys, columns='block', values=fold_cols)
         df_wide.columns = [f'{col}_block{b}' for col, b in df_wide.columns]
-        total_cols = ['test_nll', 'n_test_trials'] + [c for c in grid_cols if c == 'test_nll_plugin']
+        total_cols = [score_col, 'n_test_trials'] + [c for c in grid_cols if c == 'test_nll_plugin']
         totals = df_cv.groupby(keys)[total_cols].sum()
         df_wide = df_wide.join(totals).reset_index()
         df_wide.to_csv(f'{stem}_loocv.csv', index=False)
         print(f'Saved {len(df_wide)} cross-validated fits to {stem}_loocv.csv')
 
         ## quick look: summed held-out NLL, averaged over subjects
-        print(df_wide.groupby('agent_type')[['test_nll'] + total_cols[2:]].mean()
+        print(df_wide.groupby('agent_type')[[score_col] + total_cols[2:]].mean()
               .add_prefix('mean summed '))
 
 
