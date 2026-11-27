@@ -651,7 +651,6 @@ LOG_ELL_PRIOR = (0.0, np.sqrt(2.0))
 ## beta > 0, i.e. half-normal with sd sqrt(10); stored as (loc, scale) for scipy
 BETA_PRIOR = (0.0, np.sqrt(10.0))
 ELL_PRIORS = ('lognormal', 'loguniform')
-ALPHA_PRIOR = (0.0, 1.0)
 
 
 def log_ell_prior(emp_type='emp', log_ell_bounds=None, prior='lognormal'):
@@ -2025,7 +2024,7 @@ def fit_emp(df_ppt,
                            maxiter=500, tol=1e-6, n_jobs=-1,
                            ell_eps=1e-3, optimizer='grid', n_starts=25,
                            alpha_bounds=None, seed=None, verbose=True,
-                           n_ell_samples=100, n_beta_samples=100, n_alpha_samples=None):
+                           n_ell_samples=100, n_beta_samples=100, n_alpha_samples=20):
     """
     Parallelized version of fit_emp_model using joblib.
 
@@ -2067,21 +2066,20 @@ def fit_emp(df_ppt,
         'de': differential evolution, which needs finite bounds throughout.
         'grid': Bayesian fit by grid approximation over (log ell, beta), with
         the ell prior `log_ell_prior` and the half-normal beta prior
-        `BETA_PRIOR`; see `_fit_ppt`. With `n_alpha_samples`, alpha is a third
-        grid axis with a uniform prior over `ALPHA_PRIOR` (the bounds' values
-        are then unused: they only switch alpha fitting on).
+        `BETA_PRIOR`; see `_fit_ppt`. With `alpha_bounds`, alpha is a third
+        grid axis with a uniform prior over those bounds.
     n_ell_samples, n_beta_samples, n_alpha_samples : int
-        Grid sizes for optimizer='grid'. n_alpha_samples=None (default) fixes
-        alpha to the design's; an int fits it on that many grid points. The
-        grid ignores `alpha_bounds` (passing it raises).
+        Grid sizes for optimizer='grid' (resolution only: whether alpha is
+        fitted is set by `alpha_bounds`).
     n_starts : int
         Starting points for 'lbfgsb': log ell from the N(0, 2) prior over the
         type's slice, beta and alpha uniform over `beta_bounds` / `alpha_bounds`.
     alpha_bounds : (lo, hi) or None
         If given, every agent type also fits the Dirichlet concentration it
-        makes posterior inferences with, within these (finite, positive)
-        bounds. None (default) fixes it to the design's `alpha` column, i.e.
-        the agent knows the prior the bandits are drawn from.
+        makes posterior inferences with: within these bounds for 'lbfgsb' /
+        'de' (finite, lo > 0), or under a uniform prior over them for 'grid'
+        (finite, lo >= 0). None (default) fixes it to the design's `alpha`
+        column, i.e. the agent knows the prior the bandits are drawn from.
     seed : int or None
         Seeds the starting points / DE population; each subject gets its own
         stream.
@@ -2147,7 +2145,7 @@ def _fit_ppt(pid, df_ppt, log_ell_bounds, beta_bounds, horizon,
              optimizer='grid', n_starts=10, alpha_bounds=None,
              log_ell_0=None, beta_0=None,
              popsize=15, mutation=(0.5, 1), recombination=0.7, seed=None,
-             n_ell_samples=100, n_beta_samples=100, n_alpha_samples=None):
+             n_ell_samples=100, n_beta_samples=100, n_alpha_samples=20):
     """
     Fit model for a single subject, by multi-start L-BFGS-B ('lbfgsb'),
     differential evolution ('de'), or a Bayesian grid approximation ('grid').
@@ -2159,8 +2157,8 @@ def _fit_ppt(pid, df_ppt, log_ell_bounds, beta_bounds, horizon,
     exp(mean log ell)), `nll` the grid's minimum NLL (so `BIC` keeps its
     meaning), plus `log_evidence`, posterior sds, MAP cell, the posterior mass
     in the edge cells, and `_post` (grid axes and log posterior).
-    With `n_alpha_samples` (None: alpha not fitted), alpha is a third grid
-    axis (uniform prior over `ALPHA_PRIOR`, at cell midpoints), the
+    With `alpha_bounds`, alpha is a third grid axis (uniform prior over
+    `alpha_bounds`, `n_alpha_samples` cell midpoints), the
     weights become pi(log ell_i) pi(beta_j) pi(alpha_k), and `agent_alpha` is
     its posterior mean, with `alpha_sd` / `alpha_map` / `alpha_edge_mass`.
 
@@ -2192,20 +2190,16 @@ def _fit_ppt(pid, df_ppt, log_ell_bounds, beta_bounds, horizon,
         bounds = [log_ell_bounds, beta_bounds]
     fixed_ell = None if fixed_log_ell is None else np.exp(fixed_log_ell)
     free_ell = len(bounds) == 2
-    ## grid: alpha is fitted iff n_alpha_samples is given, over ALPHA_PRIOR;
-    ## lbfgsb / de: iff alpha_bounds is given
-    if optimizer == 'grid':
-        if alpha_bounds is not None:
-            raise ValueError("optimizer='grid' takes n_alpha_samples (range ALPHA_PRIOR), not alpha_bounds")
-        fit_alpha = n_alpha_samples is not None
-        if fit_alpha:
-            bounds = bounds + [ALPHA_PRIOR] ## only counted, for BIC
-    else:
-        fit_alpha = alpha_bounds is not None
-    if fit_alpha and optimizer != 'grid':
+    ## alpha is fitted iff alpha_bounds is given: the search box for lbfgsb / de,
+    ## the support of its uniform prior for grid. The grid only evaluates cell
+    ## midpoints, so it can take lo = 0 (where the Dirichlet is improper)
+    fit_alpha = alpha_bounds is not None
+    if fit_alpha:
         alpha_bounds = tuple(float(b) for b in alpha_bounds)
-        if not (np.all(np.isfinite(alpha_bounds)) and alpha_bounds[0] > 0):
-            raise ValueError(f"alpha_bounds must be finite and positive, got {alpha_bounds}")
+        lo_ok = alpha_bounds[0] >= 0 if optimizer == 'grid' else alpha_bounds[0] > 0
+        if not (np.all(np.isfinite(alpha_bounds)) and lo_ok and alpha_bounds[0] < alpha_bounds[1]):
+            raise ValueError(f"alpha_bounds must be finite, increasing, with lo "
+                             f"{'>= 0' if optimizer == 'grid' else '> 0'}; got {alpha_bounds}")
         bounds = bounds + [alpha_bounds]
 
     def unpack(params):
@@ -2248,11 +2242,11 @@ def _fit_ppt(pid, df_ppt, log_ell_bounds, beta_bounds, horizon,
         betas = np.linspace(beta_bounds[0], min(beta_bounds[1], loc + 4 * scale), n_beta_samples)
         beta_w = ell_weights(betas, truncnorm(-loc / scale, np.inf, loc=loc, scale=scale))
 
-        ## alpha grid, if fitting: uniform prior on ALPHA_PRIOR, at cell midpoints
+        ## alpha grid, if fitting: uniform prior on alpha_bounds, at cell midpoints
         ## (keeps alpha=0, where the Dirichlet is improper, off the grid). Otherwise
         ## a length-1 axis at the design's alpha, so both cases share one path
         if fit_alpha:
-            lo, hi = ALPHA_PRIOR
+            lo, hi = alpha_bounds
             alphas = lo + (hi - lo) * (np.arange(n_alpha_samples) + 0.5) / n_alpha_samples
             alpha_w = np.full(n_alpha_samples, 1 / n_alpha_samples)
         else:

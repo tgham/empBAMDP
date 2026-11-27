@@ -10,8 +10,8 @@ can be run headlessly (e.g. under run.sh) rather than in the notebook.
     python fit_model.py --expt rooms --n_arms 3 --optimizer de --log_ell_bounds -4 4
 
     ## the default --optimizer grid: Bayesian fit by grid approximation
-    ## (priors: log ell ~ N(0, 2), beta ~ N+(0, 10)); add --n_alpha_samples 20
-    ## to also fit alpha, uniform over ALPHA_PRIOR
+    ## (priors: log ell ~ N(0, 2), beta ~ N+(0, 10)); add --alpha_bounds 0 1
+    ## to also fit alpha, alpha ~ U(0, 1)
     python fit_model.py --expt rooms --n_arms 3 --log_ell_bounds -4 4
 
 Writes one row per (id, agent_type) to
@@ -147,16 +147,15 @@ def main():
                              "'de': differential evolution, needs finite bounds.")
     parser.add_argument('--n_ell_samples', type=int, default= 200, help='log-ell grid size for --optimizer grid')
     parser.add_argument('--n_beta_samples', type=int, default=200, help='beta grid size for --optimizer grid')
-    parser.add_argument('--n_alpha_samples', type=int, default=None,
-                        help='alpha grid size for --optimizer grid; if given, alpha is fitted with a '
-                             'uniform prior over ALPHA_PRIOR (default: not fitted, the design alpha)')
+    parser.add_argument('--n_alpha_samples', type=int, default=20,
+                        help='alpha grid size for --optimizer grid (used only with --alpha_bounds)')
     parser.add_argument('--n_starts', type=int, default=10,
                         help='starting points for --optimizer lbfgsb')
     parser.add_argument('--inv_temp_bounds', type=float, default=(0.001, 100), nargs=2)
     parser.add_argument('--alpha_bounds', type=float, default=None, nargs=2,
-                        help="lbfgsb / de: if given, also fit the agent's Dirichlet alpha within "
-                             "these bounds (default: fixed to the design's alpha). "
-                             "For --optimizer grid use --n_alpha_samples instead")
+                        help="if given, also fit the agent's Dirichlet alpha: uniform prior over "
+                             "these bounds for grid (lo >= 0), search bounds for lbfgsb / de (lo > 0). "
+                             "Default: not fitted, fixed to the design's alpha")
     parser.add_argument('--seed', type=int, default=None)
     parser.add_argument('--horizon', type=int, default=1,
                         help='planning horizon (arms only; ignored for rooms)')
