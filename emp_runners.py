@@ -2455,11 +2455,15 @@ def _grid_nll_result(NLL, scalar):
 
 
 # NLL of the choices under, given parameterised model
-def _nll_from_arms(arms, design, ell, beta, horizon, init_t, alpha=None):
+def _nll_from_arms(arms, design, ell, beta, horizon, init_t, alpha=None, trial_log_probs=None):
     """NLL of each room's choices. `ell` (scalar, 1-D grid, or None for the
     info agent) and `beta` (scalar or 1-D grid) broadcast: grids return an
     (n_ell, n_beta) array, one agent pass serving every cell since Q does not
-    depend on beta. Scalars return a float."""
+    depend on beta. Scalars return a float.
+
+    If `trial_log_probs` is a list, each scored trial's (log_probs, chosen)
+    is appended to it: log p(a|x_t) over every action, (n_ell, n_beta, n_actions),
+    and the index of the action taken."""
 
     n_arms = design['n_arms']
     n_outcomes = design['n_outcomes']
@@ -2498,6 +2502,9 @@ def _nll_from_arms(arms, design, ell, beta, horizon, init_t, alpha=None):
             Q = agent.Q(counts, h) ## (n_ell, n_actions)
             log_probs = log_softmax(Q[:, None, :] * betas[None, :, None], axis=-1) ## (n_ell, n_beta, n_actions)
 
+            if trial_log_probs is not None:
+                trial_log_probs.append((log_probs, n_arms if terminated[i] else int(actions[i])))
+
             if terminated[i]:
                 NLL -= log_probs[..., n_arms]
                 break
@@ -2535,9 +2542,9 @@ def _rooms_from_df(df_ppt):
 
 
 # NLL of the room choices, given parameterised model
-def _nll_from_rooms(rooms, design, ell, beta, alpha=None):
-    """NLL of the room choices; `ell` and `beta` broadcast over grids as in
-    `_nll_from_arms`."""
+def _nll_from_rooms(rooms, design, ell, beta, alpha=None, trial_log_probs=None):
+    """NLL of the room choices; `ell` and `beta` broadcast over grids, and
+    `trial_log_probs` collects each choice's log probs, as in `_nll_from_arms`."""
 
     n_arms = design['n_arms']
     n_outcomes = design['n_outcomes']
@@ -2557,26 +2564,31 @@ def _nll_from_rooms(rooms, design, ell, beta, alpha=None):
         ## Q = emp of each room's belief state, (n_ell, n_AFC)
         Q = np.stack([agent.leaf_value(counts) for counts in counts_array], axis=-1)
         log_probs = log_softmax(Q[:, None, :] * betas[None, :, None], axis=-1) ## (n_ell, n_beta, n_AFC)
+        if trial_log_probs is not None:
+            trial_log_probs.append((log_probs, action))
 
         NLL -= log_probs[..., action]
     return _grid_nll_result(NLL, scalar)
 
 
-def nll_emp(df_ppt, ell=1, horizon=None, init_t=0, beta=1, alpha=None):
+def nll_emp(df_ppt, ell=1, horizon=None, init_t=0, beta=1, alpha=None, trial_log_probs=None):
     """NLL of the yoked choices in `df_ppt` under (ell, beta), for an agent
     inferring with concentration `alpha` (default: the design's). Returns a float.
 
     The scoring counterpart to `run_emp`. Extracts the sequence and the task
     constants, then scores; `_fit_ppt` skips this wrapper and reuses a single
     extraction across every evaluation of the optimiser. Rooms-task data
-    (`expt == 'rooms'`) is scored with `_nll_from_rooms`.
+    (`expt == 'rooms'`) is scored with `_nll_from_rooms`. Pass a list as
+    `trial_log_probs` to also collect each trial's log choice probabilities.
     """
     design = _design_from_df(df_ppt)
     if design['expt'] == 'rooms':
-        return _nll_from_rooms(_rooms_from_df(df_ppt), design, ell, beta, alpha=alpha)
+        return _nll_from_rooms(_rooms_from_df(df_ppt), design, ell, beta, alpha=alpha,
+                               trial_log_probs=trial_log_probs)
     elif design['expt'] == 'arms':
         return _nll_from_arms(_arms_from_df(df_ppt), design,
-                            ell, beta, horizon, init_t, alpha=alpha)
+                            ell, beta, horizon, init_t, alpha=alpha,
+                            trial_log_probs=trial_log_probs)
 
 ### calculate PFs for info-seeking agent
 def pareto_run(n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
