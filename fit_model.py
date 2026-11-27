@@ -160,7 +160,7 @@ def main():
     parser.add_argument('--init_t', type=int, default=1,
                         help='leading trials used to warm the belief without being scored '
                              '(arms only; ignored for rooms)')
-    parser.add_argument('--agent_types', nargs='+', default=['emp', 'emp_lo', 'emp_1', 'emp_hi', 'info'],
+    parser.add_argument('--agent_types', nargs='+', default=['emp', 'info'],
                         choices=['emp', 'emp_lo', 'emp_1', 'emp_hi', 'info'],
                         help="models to fit, one row per subject each. Pass "
                              "'emp_lo emp_1 emp_hi' in place of 'emp' to split "
@@ -241,8 +241,6 @@ def main():
                 for k, v in post.items():
                     if v is not None:
                         posts[f'{pid}__{agent_type}__{k}'] = v
-            np.savez_compressed(f'{stem}_posteriors.npz', **posts)
-            print(f'Saved posterior grids to {stem}_posteriors.npz')
             df_fits = df_fits.drop(columns='_post')
 
         df_fits.to_csv(out, index=False)
