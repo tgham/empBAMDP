@@ -651,6 +651,7 @@ LOG_ELL_PRIOR = (0.0, np.sqrt(2.0))
 ## beta > 0, i.e. half-normal with sd sqrt(10); stored as (loc, scale) for scipy
 BETA_PRIOR = (0.0, np.sqrt(10.0))
 ELL_PRIORS = ('lognormal', 'loguniform')
+ALPHA_PRIOR = (0.0, 1.0)
 
 
 def log_ell_prior(emp_type='emp', log_ell_bounds=None, prior='lognormal'):
@@ -2024,7 +2025,7 @@ def fit_emp(df_ppt,
                            maxiter=200, tol=1e-6, n_jobs=-1,
                            ell_eps=1e-3, optimizer='lbfgsb', n_starts=10,
                            alpha_bounds=None, seed=None, verbose=True,
-                           n_ell_grid=100, n_beta_grid=100):
+                           n_ell_grid=100, n_beta_grid=100, n_alpha_grid=100):
     """
     Parallelized version of fit_emp_model using joblib.
 
@@ -2066,8 +2067,10 @@ def fit_emp(df_ppt,
         'de': differential evolution, which needs finite bounds throughout.
         'grid': Bayesian fit by grid approximation over (log ell, beta), with
         the ell prior `log_ell_prior` and the half-normal beta prior
-        `BETA_PRIOR`; see `_fit_ppt`. Not combinable with `alpha_bounds`.
-    n_ell_grid, n_beta_grid : int
+        `BETA_PRIOR`; see `_fit_ppt`. With `alpha_bounds`, alpha is a third
+        grid axis with a uniform prior over `ALPHA_PRIOR` (the bounds' values
+        are then unused: they only switch alpha fitting on).
+    n_ell_grid, n_beta_grid, n_alpha_grid : int
         Grid sizes for optimizer='grid'.
     n_starts : int
         Starting points for 'lbfgsb': log ell from the N(0, 2) prior over the
@@ -2128,6 +2131,7 @@ def fit_emp(df_ppt,
                     seed=np.random.default_rng(seeds[i_type * len(pids) + i_pid]),
                     n_ell_grid=n_ell_grid,
                     n_beta_grid=n_beta_grid,
+                    n_alpha_grid=n_alpha_grid,
                 )
                 for i_pid, pid in enumerate(pids)
             )
@@ -2138,10 +2142,10 @@ def fit_emp(df_ppt,
     return df_fits
 def _fit_ppt(pid, df_ppt, log_ell_bounds, beta_bounds, horizon,
              init_t, maxiter, tol, verbose, agent_type=None,
-             optimizer='lbfgsb', n_starts=10, alpha_bounds=None,
+             optimizer='grid', n_starts=10, alpha_bounds=None,
              log_ell_0=None, beta_0=None,
              popsize=15, mutation=(0.5, 1), recombination=0.7, seed=None,
-             n_ell_grid=100, n_beta_grid=100):
+             n_ell_grid=100, n_beta_grid=100, n_alpha_grid=20):
     """
     Fit model for a single subject, by multi-start L-BFGS-B ('lbfgsb'),
     differential evolution ('de'), or a Bayesian grid approximation ('grid').
@@ -2153,6 +2157,10 @@ def _fit_ppt(pid, df_ppt, log_ell_bounds, beta_bounds, horizon,
     exp(mean log ell)), `nll` the grid's minimum NLL (so `BIC` keeps its
     meaning), plus `log_evidence`, posterior sds, MAP cell, the posterior mass
     in the edge cells, and `_post` (grid axes and log posterior).
+    With `alpha_bounds`, alpha is a third grid axis (uniform prior over
+    `ALPHA_PRIOR`, at cell midpoints; the bounds' values are unused), the
+    weights become pi(log ell_i) pi(beta_j) pi(alpha_k), and `agent_alpha` is
+    its posterior mean, with `alpha_sd` / `alpha_map` / `alpha_edge_mass`.
 
     The empowerment agent is optimised over log ell (bounds `log_ell_bounds`,
     +/-inf where open -- 'lbfgsb' only); the agent itself is run at
@@ -2215,8 +2223,6 @@ def _fit_ppt(pid, df_ppt, log_ell_bounds, beta_bounds, horizon,
     rng = np.random.default_rng(seed)
     grid_out = {}
     if optimizer == 'grid':
-        if fit_alpha:
-            raise ValueError("optimizer='grid' does not fit alpha; drop alpha_bounds")
 
         ## ell grid with its prior weights: none for info, the single point ell=1 for emp_1
         if agent_type == 'info':
@@ -2231,27 +2237,53 @@ def _fit_ppt(pid, df_ppt, log_ell_bounds, beta_bounds, horizon,
         betas = np.linspace(beta_bounds[0], min(beta_bounds[1], loc + 4 * scale), n_beta_grid)
         beta_w = ell_weights(betas, truncnorm(-loc / scale, np.inf, loc=loc, scale=scale))
 
-        ## NLL of every cell, then posterior and evidence
-        if design['expt'] == 'rooms':
-            NLL = _nll_from_rooms(rooms, design, ells, betas)
+        ## alpha grid, if fitting: uniform prior on ALPHA_PRIOR, at cell midpoints
+        ## (keeps alpha=0, where the Dirichlet is improper, off the grid). Otherwise
+        ## a length-1 axis at the design's alpha, so both cases share one path
+        if fit_alpha:
+            lo, hi = ALPHA_PRIOR
+            alphas = lo + (hi - lo) * (np.arange(n_alpha_grid) + 0.5) / n_alpha_grid
+            alpha_w = np.full(n_alpha_grid, 1 / n_alpha_grid)
         else:
-            NLL = _nll_from_arms(arms, design, ells, betas, horizon, init_t)
-        log_joint = np.log(ell_w)[:, None] + np.log(beta_w)[None, :] - NLL
-        log_evidence = logsumexp(log_joint)
-        log_post = log_joint - log_evidence
+            alphas, alpha_w = np.array([design['alpha']]), np.ones(1)
+
+        ## NLL of every cell, (n_ell, n_beta, n_alpha): the agent's alpha is a
+        ## scalar, so one broadcast (ell, beta) pass per alpha
+        if design['expt'] == 'rooms':
+            NLL = np.stack([_nll_from_rooms(rooms, design, ells, betas, alpha=a)
+                            for a in alphas], axis=-1)
+        else:
+            NLL = np.stack([_nll_from_arms(arms, design, ells, betas, horizon, init_t, alpha=a)
+                            for a in alphas], axis=-1)
+        LL = -NLL
+        log_prior = (np.log(ell_w)[:, None, None] + np.log(beta_w)[None, :, None]
+                     + np.log(alpha_w)[None, None, :])
+        log_joint = log_prior + LL
+        log_evidence = logsumexp(log_joint) ## p(D|M) = \int p(D|theta) p(theta) dtheta
+        log_post = log_joint - log_evidence  ## p(theta|D) = p(D|theta) p(theta) / \int p(D|theta) p(theta) dtheta
         post = np.exp(log_post)
-        p_ell, p_beta = post.sum(axis=1), post.sum(axis=0)
+        p_ell, p_beta, p_alpha = post.sum(axis=(1, 2)), post.sum(axis=(0, 2)), post.sum(axis=(0, 1))
 
         ## posterior summaries
         beta_hat = float(p_beta @ betas)
-        i_map, j_map = np.unravel_index(np.argmax(log_post), log_post.shape)
+        i_map, j_map, k_map = np.unravel_index(np.argmax(log_post), log_post.shape)
         grid_out = {
             'log_evidence': float(log_evidence),
             'beta_sd': float(np.sqrt(p_beta @ (betas - beta_hat) ** 2)),
             'beta_map': float(betas[j_map]),
             'beta_edge_mass': float(p_beta[-1]), ## mass at the top of the beta grid
-            '_post': {'log_ells': log_ells, 'betas': betas, 'log_post': log_post},
+            '_post': {'log_ells': log_ells, 'betas': betas,
+                      'alphas': alphas if fit_alpha else None, 'log_post': log_post},
         }
+        if fit_alpha:
+            alpha_hat = float(p_alpha @ alphas)
+            grid_out.update({
+                'alpha_sd': float(np.sqrt(p_alpha @ (alphas - alpha_hat) ** 2)),
+                'alpha_map': float(alphas[k_map]),
+                'alpha_edge_mass': float(p_alpha[0] + p_alpha[-1]),
+            })
+        else:
+            alpha_hat = design['alpha']
         if log_ells is None:
             ell_hat = None
         else:
@@ -2262,7 +2294,6 @@ def _fit_ppt(pid, df_ppt, log_ell_bounds, beta_bounds, horizon,
                 'log_ell_map': float(log_ells[i_map]),
                 'log_ell_edge_mass': float(p_ell[0] + p_ell[-1]) if len(log_ells) > 1 else 0.0,
             })
-        alpha_hat = design['alpha']
         nll = float(NLL.min()) ## grid MLE
         success = True
     elif optimizer == 'de':

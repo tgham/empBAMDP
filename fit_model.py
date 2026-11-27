@@ -94,7 +94,12 @@ def loocv_emp(df, fit_kwargs, init_t=0, verbose=True):
             extra = {}
             if post is not None:
                 ells = None if post['log_ells'] is None else np.exp(post['log_ells'])
-                nll_test_grid = nll_emp(df_test_ppt, ell=ells, beta=post['betas'], **score_kwargs)
+                ## one (ell, beta) grid per alpha, stacked as the posterior's last axis
+                ## (length 1, at the fitted alpha, when alpha was not fitted)
+                alphas = [fit['agent_alpha']] if post.get('alphas') is None else post['alphas']
+                nll_test_grid = np.stack([nll_emp(df_test_ppt, ell=ells, beta=post['betas'],
+                                                  **{**score_kwargs, 'alpha': a})
+                                          for a in alphas], axis=-1)
                 extra['test_nll_plugin'] = test_nll
                 test_nll = float(-logsumexp(post['log_post'] - nll_test_grid))
             ## scored trials, as counted in _fit_ppt
@@ -137,9 +142,12 @@ def main():
     parser.add_argument('--optimizer', choices=['lbfgsb', 'de', 'grid'], default='lbfgsb',
                         help="'lbfgsb': multi-start L-BFGS-B, allows open --log_ell_bounds; "
                              "'de': differential evolution, needs finite bounds; "
-                             "'grid': Bayesian grid approximation over (log ell, beta).")
+                             "'grid': Bayesian grid approximation over (log ell, beta[, alpha]).")
     parser.add_argument('--n_ell_grid', type=int, default= 200, help='log-ell grid size for --optimizer grid')
     parser.add_argument('--n_beta_grid', type=int, default=200, help='beta grid size for --optimizer grid')
+    parser.add_argument('--n_alpha_grid', type=int, default=20,
+                        help='alpha grid size for --optimizer grid with --alpha_bounds '
+                             '(uniform prior over ALPHA_PRIOR; the bounds only switch alpha fitting on)')
     parser.add_argument('--n_starts', type=int, default=10,
                         help='starting points for --optimizer lbfgsb')
     parser.add_argument('--inv_temp_bounds', type=float, default=(0.001, 100), nargs=2)
@@ -216,6 +224,7 @@ def main():
         seed=args.seed,
         n_ell_grid=args.n_ell_grid,
         n_beta_grid=args.n_beta_grid,
+        n_alpha_grid=args.n_alpha_grid,
     )
     if os.path.dirname(out):
         os.makedirs(os.path.dirname(out), exist_ok=True)
