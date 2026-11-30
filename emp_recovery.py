@@ -36,8 +36,12 @@ def load_diag_histories(args, term):
     rooms a list of tuples of them.
     """
     rooms = args.expt == 'rooms'
-    path = (f'useful_saves/diag/{args.expt}/{args.n_arms}arms_{args.n_outcomes}outcomes_'
-            f'{args.n_trials}trials_{term}_{args.n_AFC}AFC_{args.diag_target}_{args.ell_prior}')
+    if rooms:
+        path = (f'useful_saves/diag/{args.expt}/{args.n_arms}arms_{args.n_outcomes}outcomes_'
+                f'{args.n_trials}trials_{term}_{args.n_AFC}AFC_{args.diag_target}_{args.ell_prior}')
+    else:
+        path = (f'useful_saves/diag/{args.expt}/{args.n_arms}arms_{args.n_outcomes}outcomes_'
+                f'{args.n_trials}trials_{term}_{args.diag_target}_{args.ell_prior}')
     if 'emp' not in args.agent_types:
         emp_types = [t for t in args.agent_types if t.startswith('emp')]
         path += '_' + '_'.join(emp_types)
@@ -343,7 +347,7 @@ def main():
 
         # Reorder columns so that 'subject_id' is first
         cols = df_sim.columns.tolist()
-        cols = ['subject_id'] + [c for c in cols if c != 'subject_id']
+        cols = ['id'] + [c for c in cols if c != 'id']
         df_sim = df_sim[cols]
 
         ## canonicalise histories (rooms histories are already canonical, from the diag table)
@@ -364,6 +368,9 @@ def main():
         path = f'{stem}.csv'
         df_sim = pd.read_csv(path)
 
+    ## rename subject_id to id for consistency
+    if 'subject_id' in df_sim.columns:
+        df_sim = df_sim.rename(columns={'subject_id': 'id'})
 
     ## fit data
     if not args.skip_recovery:
