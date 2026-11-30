@@ -394,13 +394,13 @@ def main():
         )
 
         ## add the generative params back in 
-        for sim in range(len(df_sim['subject_id'].unique())):
-            df_fits.loc[df_fits['subject_id']==sim, 'gen_agent_type'] = df_sim.loc[df_sim['subject_id']==sim, 'agent_type'].iloc[0]
-            df_fits.loc[df_fits['subject_id']==sim, 'gen_ell'] = df_sim.loc[df_sim['subject_id']==sim, 'gen_ell'].iloc[0]
-            df_fits.loc[df_fits['subject_id']==sim, 'gen_beta'] = df_sim.loc[df_sim['subject_id']==sim, 'gen_beta'].iloc[0]
+        for sim in range(len(df_sim['id'].unique())):
+            df_fits.loc[df_fits['id']==sim, 'gen_agent_type'] = df_sim.loc[df_sim['id']==sim, 'agent_type'].iloc[0]
+            df_fits.loc[df_fits['id']==sim, 'gen_ell'] = df_sim.loc[df_sim['id']==sim, 'gen_ell'].iloc[0]
+            df_fits.loc[df_fits['id']==sim, 'gen_beta'] = df_sim.loc[df_sim['id']==sim, 'gen_beta'].iloc[0]
             ## data generated before agent alpha existed came from agents inferring with --alpha
-            df_fits.loc[df_fits['subject_id']==sim, 'gen_agent_alpha'] = (
-                df_sim.loc[df_sim['subject_id']==sim, 'gen_agent_alpha'].iloc[0]
+            df_fits.loc[df_fits['id']==sim, 'gen_agent_alpha'] = (
+                df_sim.loc[df_sim['id']==sim, 'gen_agent_alpha'].iloc[0]
                 if 'gen_agent_alpha' in df_sim.columns else args.alpha)
         df_fits['gen_log_ell'] = np.log(df_fits['gen_ell'].astype(float))
 
