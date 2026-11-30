@@ -55,10 +55,6 @@ def main():
                         help="--greedy only: 'allow' any trial to be chosen again; 'no_pairs': never the "
                              "same tuple of rooms twice; 'no_elements': never the same history twice, "
                              "even in a different tuple.")
-    parser.add_argument('--objective', default='joint', choices=['joint', 'model', 'family'],
-                        help="--greedy with --target model only: what the trials are chosen to reveal. "
-                             "'joint': the (model, ell) pair; 'model': the model alone, ell marginalised; "
-                             "'family': emp vs info (= 'model' with one --emp_type).")
 
     parser.add_argument('--expt', type=str, default='arms', choices=['arms','rooms'])
     if parser.parse_known_args()[0].expt == 'rooms':
@@ -104,12 +100,8 @@ def main():
             n_room_samples=getattr(args, 'n_room_samples', None),
             repeats=args.repeats, max_branches=args.max_branches,
             normalise_q=args.normalise_q,
-            objective=args.objective,
         )
-        out = f'{stem}_{args.greedy}greedy'
-        if args.objective != 'joint':
-            out += f'_{args.objective}Obj'
-        out += '.csv'
+        out = f'{stem}_{args.greedy}greedy.csv'
         print(f'Saving df_greedy to {out}')
         df_greedy.to_csv(out, index=False)
         return

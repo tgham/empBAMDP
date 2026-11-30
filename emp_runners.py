@@ -1729,8 +1729,7 @@ def greedy_design(n_select, n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
                   emp_type='emp', log_ell_bounds=None, ell_prior='lognormal',
                   init_t=0, target='ell', p_model=None,
                   expt='arms', n_AFC=2, n_room_samples=None,
-                  repeats='no_elements', max_branches=1024, normalise_q=False,
-                  objective='joint'):
+                  repeats='no_elements', max_branches=1024, normalise_q=False):
     """Greedily choose `n_select` trials that are jointly diagnostic.
 
     `enumerate_diagnosticity` scores each trial under the prior alone. Here the
@@ -1751,22 +1750,6 @@ def greedy_design(n_select, n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
     (Targeting the model alone leaves ell as a nuisance shared across trials, and
     then the gain is no longer sub-modular.) What is learned about the model
     itself is reported in `H_model_*` and `H_family_*` (emp vs info).
-
-    OBJECTIVE (target='model' only): 'joint' maximises I(H; A_S) as above, which
-    splits by the chain rule into
-        I(M; A_S) + sum_m p(m) I(ell; A_S | m),
-    so trials that pin down ell compete with trials that tell the models apart.
-    'model' maximises the first term alone, I(M; A_S), with ell a nuisance
-    marginalised within each model; 'family' maximises I(F; A_S), F = emp vs
-    info (the same as 'model' with a single emp type). For a grouping G of the
-    grid points (models or families),
-        I(G; A_S) = H(A_S) - H(A_S | G),   H(A_S | G) = H(A_S, G) - H(G),
-    where p(a_S, g) = sum_{theta in g} J[b, theta], so the gain of trial j is
-        Delta_j = [H(A_S, A_j) - H(A_S, A_j, G)] - [H(A_S) - H(A_S, G)]
-    (H(G) cancels). This gain is not sub-modular (ell is shared across trials),
-    so the (1 - 1/e) guarantee is lost, but the greedy choice is still sound.
-    Under 'model'/'family', `gain`, `mi_cum` and `mi_single` are in terms of G,
-    and mi_cum = H_{model,family}_prior - H_{model,family}_post while exact.
 
     BRANCHES: J[b, theta] = w0(theta) prod_{i in S} p(a_i^b | h_i, theta), one row
     per sequence b of choices on the trials chosen so far, so p(a_S) = J.sum(1)
@@ -1795,10 +1778,6 @@ def greedy_design(n_select, n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
         raise ValueError(f"expt must be 'arms' or 'rooms', got {expt!r}")
     if repeats not in ('allow', 'no_pairs', 'no_elements'):
         raise ValueError(f"repeats must be 'allow', 'no_pairs' or 'no_elements', got {repeats!r}")
-    if objective not in ('joint', 'model', 'family'):
-        raise ValueError(f"objective must be 'joint', 'model' or 'family', got {objective!r}")
-    if objective != 'joint' and target != 'model':
-        raise ValueError(f"objective={objective!r} needs target='model'")
     rng = np.random.default_rng(seed)
 
     ### hypothesis grid: prior weights w0 and, for target='model', the model of each point
@@ -1839,12 +1818,6 @@ def greedy_design(n_select, n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
         model_of = np.append(np.argmax(W, axis=0), n_emp)
         to_model = np.eye(n_emp + 1)[model_of]
         to_family = np.eye(2)[(model_of == n_emp).astype(int)]
-
-    ## objective='model'/'family': the grid points belonging to each group, whose J columns are summed
-    groups = None
-    if objective != 'joint':
-        G = to_model if objective == 'model' else to_family
-        groups = [G[:, g] > 0 for g in range(G.shape[1])]
 
     ### candidates (i.e. histories/trials)
     states = canonical_states(n_arms, n_outcomes, n_trials)
@@ -1914,9 +1887,6 @@ def greedy_design(n_select, n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
 
                 pi = J.sum(axis=1)                          # p(a_S) = sum_theta w0(theta) p(a_S | theta)
                 H_S = float(_neg_p_log_p(pi))               # H(A_S) = -sum_b p(a_S^b) log p(a_S^b)
-                if groups is not None:
-                    ## H(A_S, G) = -sum_{b,g} p(a_S^b, g) log p(a_S^b, g), with p(a_S^b, g) = sum_{theta in g} J[b, theta]
-                    H_SG = float(sum(_neg_p_log_p(J[:, g].sum(axis=1)) for g in groups))
                 gains = np.full(n_cand, -np.inf)
 
                 ## chunking is needed because P_all is (n_cand, n_hypo, n_actions) and J is (B, n_hypo), so matmul may be huge
@@ -1925,18 +1895,8 @@ def greedy_design(n_select, n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
                     sl = slice(lo, lo + chunk)
                     PA = np.matmul(J, P_all[sl])            # (c, B, A) = p(a_S, a_j) = sum_theta w0(theta) p(a_S | theta) p(a_j | h_j, theta)
 
-                    H_SA = _neg_p_log_p(PA.reshape(len(PA), -1))  # H(A_S, A_j), per candidate
-
-                    ## joint: Delta_j = H(A_S, A_j) - H(A_S) - H(A_j | H), for every candidate
-                    if groups is None:
-                        gains[sl] = H_SA - H_S - H_cond[sl]
-
-                    ## model/family: Delta_j = [H(A_S, A_j) - H(A_S, A_j, G)] - [H(A_S) - H(A_S, G)]
-                    else:
-                        ## H(A_S, A_j, G), from p(a_S, a_j, g) = sum_{theta in g} J[b, theta] p(a_j | h_j, theta)
-                        H_SAG = sum(_neg_p_log_p(np.matmul(J[:, g], P_all[sl][:, g]).reshape(len(PA), -1))
-                                    for g in groups)
-                        gains[sl] = (H_SA - H_SAG) - (H_S - H_SG)
+                    ## Delta_j = H(A_S, A_j) - H(A_S) - H(A_j | H), for every candidate
+                    gains[sl] = _neg_p_log_p(PA.reshape(len(PA), -1)) - H_S - H_cond[sl]
                 gains[~avail] = -np.inf ## set gain to -inf for unavailable candidates
                 if step == 0:
                     mi_single = gains.copy() # with one branch at the prior, the gain is the single-trial MI
@@ -1973,7 +1933,6 @@ def greedy_design(n_select, n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
                     'alpha': alpha, 'horizon': horizon, 'cost': cost,
                     'beta_emp': beta_emp, 'beta_info': beta_info,
                     'step': step,
-                    'objective': objective,
                     'gain': gains[c_best],
                     'gain_bits': gains[c_best] / np.log(2.0),
                     'mi_cum': mi_cum,
