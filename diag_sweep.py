@@ -20,8 +20,10 @@ def main():
 
     ## diagnosticity-specific: the ell prior and the choice policy
     parser.add_argument('--n_ell_samples', type=int, default=200)
-    parser.add_argument('--beta_emp', type=float, default=1.0)
-    parser.add_argument('--beta_info', type=float, default=1.0)
+    parser.add_argument('--beta_emp', type=float, nargs='+', default=[1.0],
+                        help='one or more beta_emp values; paired elementwise with --beta_info')
+    parser.add_argument('--beta_info', type=float, nargs='+', default=[1.0],
+                        help='one or more beta_info values; paired elementwise with --beta_emp')
     parser.add_argument('--normalise_q', nargs='?', const='prior', default=None, choices=['prior', 'analytic', 'analytic_max'],
                         help="Normalise emp values (see `leaf_q_bounds`): 'prior' (the default when given bare) maps onto the "
                              "ell-prior-weighted means of each ell's worst and best leaf values over the task's histories; 'analytic' maps "
@@ -63,6 +65,31 @@ def main():
 
     args = parser.parse_args()
 
+    ## pair up betas (a single value is broadcast against the other list)
+    beta_emps, beta_infos = args.beta_emp, args.beta_info
+    if len(beta_emps) == 1:
+        beta_emps = beta_emps * len(beta_infos)
+    if len(beta_infos) == 1:
+        beta_infos = beta_infos * len(beta_emps)
+    if len(beta_emps) != len(beta_infos):
+        parser.error(f'--beta_emp ({len(args.beta_emp)} values) and --beta_info '
+                     f'({len(args.beta_info)} values) must have the same length (or one of them length 1)')
+    beta_pairs = list(zip(beta_emps, beta_infos))
+
+    dfs = []
+    for beta_emp, beta_info in beta_pairs:
+        args.beta_emp, args.beta_info = beta_emp, beta_info
+        stem, df = run_one(args)
+        dfs.append(df)
+    df = pd.concat(dfs, ignore_index=True)
+
+    ## save (all beta pairs stacked in one file; rows carry beta_emp/beta_info columns)
+    out = f'{stem}_{args.greedy}greedy.csv' if args.greedy is not None else f'{stem}_diag.csv'
+    print(f'Saving to {out}')
+    df.to_csv(out, index=False)
+
+
+def run_one(args):
     tag = ["noTermination", "Termination"][args.termination_arm]
     stem = (f'useful_saves/diag/{args.expt}/{args.n_arms}arms_{args.n_outcomes}outcomes_'
             f'{args.n_trials}trials_{tag}')
@@ -101,10 +128,7 @@ def main():
             repeats=args.repeats, max_branches=args.max_branches,
             normalise_q=args.normalise_q,
         )
-        out = f'{stem}_{args.greedy}greedy.csv'
-        print(f'Saving df_greedy to {out}')
-        df_greedy.to_csv(out, index=False)
-        return
+        return stem, df_greedy
 
     df_diag = enumerate_diagnosticity(
         n_arms=args.n_arms, n_outcomes=args.n_outcomes, n_trials=args.n_trials,
@@ -123,11 +147,7 @@ def main():
         n_room_samples=getattr(args, 'n_room_samples', None),
         normalise_q=args.normalise_q,
     )
-
-    ## save
-    out = f'{stem}_diag.csv'
-    print(f'Saving df_diag to {out}')
-    df_diag.to_csv(out, index=False)
+    return stem, df_diag
 
 
 if __name__ == '__main__':
