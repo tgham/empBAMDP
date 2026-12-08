@@ -1383,7 +1383,8 @@ def enumerate_diagnosticity(n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
                             init_t=0, n_jobs=1,
                             target='ell', p_model=None, tie_tol=None,
                             expt='arms', n_AFC=2, n_room_samples=None, normalise_q=False,
-                            known_rooms=False, max_split=None, min_split=1):
+                            known_rooms=False, max_split=None, min_split=1,
+                            known_pairing='max_one'):
     """Diagnosticity of every canonical history, for one of two targets.
 
     Mirrors `enumerate_curves`: the same canonical-history enumeration, the same
@@ -1410,7 +1411,9 @@ def enumerate_diagnosticity(n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
                 'arms' output. `known_rooms=True` adds KNOWN rooms to the pool
                 (true transitions given, each arm split evenly over
                 `min_split`..`max_split` outcomes, min_split=0 allowing dead
-                buttons; see `known_room_states`), labelled 'known:...' with
+                buttons; see `known_room_states`). `known_pairing` constrains
+                how many known rooms a tuple may hold: 'one' (default) exactly
+                one, the rest observed; 'max_one' at most one; 'any' no limit., labelled 'known:...' with
                 t = NaN, LML = NaN and `known_{r}` = True.
 
     `target` selects WHAT the action is diagnostic OF:
@@ -1484,7 +1487,8 @@ def enumerate_diagnosticity(n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
     if expt == 'rooms':
         ## rooms are valued at their leaf, so a single dummy horizon of 0
         horizons = [0]
-        states = _room_tuples(states + known_states, n_AFC, n_room_samples, seed)
+        states = _room_tuples(states + known_states, n_AFC, n_room_samples, seed,
+                              known_pairing=known_pairing if known_rooms else 'any')
     elif horizons is None:
         # horizons = [n_trials]
         horizons = [1]
@@ -1650,11 +1654,13 @@ def _emp_type_cols(emp_type, log_ell_bounds):
     return cols
 
 
-def _room_tuples(states, n_AFC, n_room_samples=None, seed=None):
+def _room_tuples(states, n_AFC, n_room_samples=None, seed=None, known_pairing='any'):
     """Tuples of `n_AFC` distinct canonical histories, packed for `_diag_rows`.
 
     `n_room_samples=None` gives every unordered tuple once; an int draws that many
-    uniformly, with replacement across tuples. Each tuple comes back in the
+    uniformly from the allowed tuples, with replacement across tuples.
+    `known_pairing` limits the known rooms (`KNOWN_PREFIX`) per tuple: 'one' exactly
+    one, the rest observed; 'max_one' at most one; 'any' no limit. Each tuple comes back in the
     per-history (t, C, canon_counts, history_str, orbit_size) layout, per room:
     ((t_0, t_1, ...), stacked C, (cc_0, ...), (hs_0, ...), (orbit_0, ...)).
     """
@@ -1662,11 +1668,36 @@ def _room_tuples(states, n_AFC, n_room_samples=None, seed=None):
     if n_states < n_AFC:
         raise ValueError(f'only {n_states} canonical histories, cannot fill {n_AFC} distinct rooms')
 
+    if known_pairing not in ('one', 'max_one', 'any'):
+        raise ValueError(f"known_pairing must be 'one', 'max_one' or 'any', got {known_pairing!r}")
+    is_known = np.array([s[3].startswith(KNOWN_PREFIX) for s in states])
+    known_idx, obs_idx = np.flatnonzero(is_known).tolist(), np.flatnonzero(~is_known).tolist()
+    n_known_max = {'one': 1, 'max_one': 1, 'any': n_AFC}[known_pairing]
+
+    ## every allowed tuple, as (observed rooms..., known rooms...)
     if n_room_samples is None:
-        idx = list(itertools.combinations(range(n_states), n_AFC))
+        idx = [obs + kn
+               for k in range(int(known_pairing == 'one'), n_known_max + 1)
+               for kn in itertools.combinations(known_idx, k)
+               for obs in itertools.combinations(obs_idx, n_AFC - k)]
+
+    ## or sample them: 'one' draws one known room and n_AFC - 1 observed ones directly;
+    ## the others reject tuples with too many known rooms
     else:
         rng = np.random.default_rng(seed)
-        idx = [rng.choice(n_states, size=n_AFC, replace=False) for _ in range(int(n_room_samples))]
+        if known_pairing == 'one' and (len(known_idx) < 1 or len(obs_idx) < n_AFC - 1):
+            raise ValueError(f'known_pairing=one needs a known room and {n_AFC - 1} observed ones')
+        idx = []
+        while len(idx) < int(n_room_samples):
+            if known_pairing == 'one':
+                ii = np.append(rng.choice(obs_idx, size=n_AFC - 1, replace=False), rng.choice(known_idx))
+            else:
+                ii = rng.choice(n_states, size=n_AFC, replace=False)
+                if is_known[ii].sum() > n_known_max:
+                    continue
+            idx.append(ii)
+    if not idx:
+        raise ValueError(f'no tuples of {n_AFC} rooms satisfy known_pairing={known_pairing!r}')
     tuples = [tuple(zip(*(states[i] for i in ii))) for ii in idx]
     return [(ts, np.stack(Cs), ccs, hss, os_) for (ts, Cs, ccs, hss, os_) in tuples]
 
@@ -1756,7 +1787,8 @@ def greedy_design(n_select, n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
                   init_t=0, target='ell', p_model=None,
                   expt='arms', n_AFC=2, n_room_samples=None,
                   repeats='no_elements', max_branches=1024, normalise_q=False,
-                  known_rooms=False, max_split=None, min_split=1):
+                  known_rooms=False, max_split=None, min_split=1,
+                  known_pairing='one'):
     """Greedily choose `n_select` trials that are jointly diagnostic.
 
     `enumerate_diagnosticity` scores each trial under the prior alone. Here the
@@ -1793,7 +1825,7 @@ def greedy_design(n_select, n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
 
     Only one-step choices: 'rooms', or 'arms' with horizon 1. Candidates are the
     canonical histories (from `init_t`) or `_room_tuples` of them, plus the known
-    rooms when `known_rooms` (see `enumerate_diagnosticity`).
+    rooms when `known_rooms`, paired by `known_pairing` (see `enumerate_diagnosticity`).
 
     Returns a DataFrame with one row per (alpha, cost, step): the chosen trial,
     `gain` (what it adds), `mi_cum` (the running total), `mi_single` (its score
@@ -1852,7 +1884,8 @@ def greedy_design(n_select, n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
     states = [s for s in states if int(s[0]) >= init_t]
     known_states = _known_states(expt, known_rooms, n_arms, n_outcomes, max_split, min_split)
     if expt == 'rooms':
-        states = _room_tuples(states + known_states, n_AFC, n_room_samples, seed)
+        states = _room_tuples(states + known_states, n_AFC, n_room_samples, seed,
+                              known_pairing=known_pairing if known_rooms else 'any')
     horizon = 0 if expt == 'rooms' else 1  # rooms are valued at their leaf; arms are one-step
     print('greedy design over', len(states), 'candidate trials')
 
