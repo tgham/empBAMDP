@@ -85,8 +85,9 @@ class EmpAgent:
 
     def predictive(self, counts, known=False):
         """Posterior predictive matrix p(o|a,h), shape (A, O); the true p(o|a) of a known room's support matrix if `known`."""
-        if known:
-            return counts / counts.sum(axis=1, keepdims=True)
+        if known: ## a dead button (empty support row) reaches nothing, so p(o|a) = 0
+            tot = counts.sum(axis=1, keepdims=True)
+            return np.divide(counts, tot, out=np.zeros(counts.shape), where=tot > 0)
         a = self.alpha + counts
         return a / a.sum(axis=1, keepdims=True)
 

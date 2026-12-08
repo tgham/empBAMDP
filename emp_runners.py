@@ -1383,7 +1383,7 @@ def enumerate_diagnosticity(n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
                             init_t=0, n_jobs=1,
                             target='ell', p_model=None, tie_tol=None,
                             expt='arms', n_AFC=2, n_room_samples=None, normalise_q=False,
-                            known_rooms=False, max_split=None):
+                            known_rooms=False, max_split=None, min_split=1):
     """Diagnosticity of every canonical history, for one of two targets.
 
     Mirrors `enumerate_curves`: the same canonical-history enumeration, the same
@@ -1408,8 +1408,9 @@ def enumerate_diagnosticity(n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
                 `pair` index and per-room `t_{r}`, `history_str_{r}`,
                 `orbit_size_{r}` etc; `history_str_{r}` joins against the
                 'arms' output. `known_rooms=True` adds KNOWN rooms to the pool
-                (true transitions given, each arm split evenly over 1..`max_split`
-                outcomes; see `known_room_states`), labelled 'known:...' with
+                (true transitions given, each arm split evenly over
+                `min_split`..`max_split` outcomes, min_split=0 allowing dead
+                buttons; see `known_room_states`), labelled 'known:...' with
                 t = NaN, LML = NaN and `known_{r}` = True.
 
     `target` selects WHAT the action is diagnostic OF:
@@ -1479,7 +1480,7 @@ def enumerate_diagnosticity(n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
     states = canonical_states(n_arms, n_outcomes, n_trials)
     states = [s for s in states if int(s[0]) >= init_t]
 
-    known_states = _known_states(expt, known_rooms, n_arms, n_outcomes, max_split)
+    known_states = _known_states(expt, known_rooms, n_arms, n_outcomes, max_split, min_split)
     if expt == 'rooms':
         ## rooms are valued at their leaf, so a single dummy horizon of 0
         horizons = [0]
@@ -1533,13 +1534,13 @@ def enumerate_diagnosticity(n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
     return df
 
 
-def _known_states(expt, known_rooms, n_arms, n_outcomes, max_split):
+def _known_states(expt, known_rooms, n_arms, n_outcomes, max_split, min_split=1):
     """The known rooms to add to the pool (`known_room_states`), or [] when `known_rooms` is off."""
     if not known_rooms:
         return []
     if expt != 'rooms':
         raise ValueError("known_rooms only applies to expt='rooms'")
-    return known_room_states(n_arms, n_outcomes, max_split)
+    return known_room_states(n_arms, n_outcomes, max_split, min_split)
 
 
 def _diag_ell_grid(target, emp_type, n_samples, log_ell_bounds, ell_prior):
@@ -1755,7 +1756,7 @@ def greedy_design(n_select, n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
                   init_t=0, target='ell', p_model=None,
                   expt='arms', n_AFC=2, n_room_samples=None,
                   repeats='no_elements', max_branches=1024, normalise_q=False,
-                  known_rooms=False, max_split=None):
+                  known_rooms=False, max_split=None, min_split=1):
     """Greedily choose `n_select` trials that are jointly diagnostic.
 
     `enumerate_diagnosticity` scores each trial under the prior alone. Here the
@@ -1849,7 +1850,7 @@ def greedy_design(n_select, n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
     ### candidates (i.e. histories/trials)
     states = canonical_states(n_arms, n_outcomes, n_trials)
     states = [s for s in states if int(s[0]) >= init_t]
-    known_states = _known_states(expt, known_rooms, n_arms, n_outcomes, max_split)
+    known_states = _known_states(expt, known_rooms, n_arms, n_outcomes, max_split, min_split)
     if expt == 'rooms':
         states = _room_tuples(states + known_states, n_AFC, n_room_samples, seed)
     horizon = 0 if expt == 'rooms' else 1  # rooms are valued at their leaf; arms are one-step

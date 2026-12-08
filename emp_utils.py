@@ -163,9 +163,12 @@ def canonical_states(n_arms, n_outcomes, n_trials):
 KNOWN_PREFIX = 'known:'
 
 
-def known_room_states(n_arms, n_outcomes, max_split=None):
+def known_room_states(n_arms, n_outcomes, max_split=None, min_split=1):
     """Enumerate canonical KNOWN rooms: the true transitions are given, each arm
-    split evenly over 1..`max_split` outcomes (default n_outcomes).
+    split evenly over `min_split`..`max_split` outcomes (default 1..n_outcomes).
+    `min_split=0` allows DEAD buttons, which reach no outcome; at least one button
+    always works. (For empowerment a dead button is equivalent to a copy of another
+    button, since it never wins max_a p(o|a).)
 
     A known room is its 0/1 support matrix S (p(o|a) = S[a, o] / S[a].sum()),
     canonicalised under arm x outcome relabelling like `canonical_states`. Supports
@@ -174,13 +177,15 @@ def known_room_states(n_arms, n_outcomes, max_split=None):
     history_str = KNOWN_PREFIX + the support's label, and the orbit of the matrix.
     """
     max_split = n_outcomes if max_split is None else int(max_split)
-    supports = [s for k in range(1, max_split + 1)
+    supports = [s for k in range(int(min_split), max_split + 1)
                 for s in itertools.combinations(range(n_outcomes), k)]
     seen = {}
     for rows in itertools.product(supports, repeat=n_arms):
         S = np.zeros((n_arms, n_outcomes), dtype=int)
         for a, s in enumerate(rows):
             S[a, list(s)] = 1
+        if not S.any(): # every button dead
+            continue
         canon_S, key = canonical_count_matrix(S)
         seen.setdefault(key, canon_S)
 
