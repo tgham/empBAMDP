@@ -68,7 +68,7 @@ def main():
         parser.add_argument('--max_split', type=int, default=None,
                             help="--known_rooms only: most outcomes an arm's transitions split over "
                                  "(default: n_outcomes).")
-        parser.add_argument('--min_split', type=int, default=1,
+        parser.add_argument('--min_split', type=int, default=0,
                             help="--known_rooms only: fewest outcomes an arm's transitions split over; "
                                  "0 allows dead buttons that lead nowhere (at least one button always works).")
 
@@ -106,7 +106,6 @@ def run_one(args):
         stem += f'_{args.n_AFC}AFC'
         if args.known_rooms:
             stem += '_known' + ('' if args.max_split is None else f'_split{args.max_split}')
-            stem += '_dead' if args.min_split == 0 else ''
     stem += f'_{args.target}'
     stem += f'_{args.ell_prior}'
     if args.emp_type != ['emp']:
