@@ -159,6 +159,37 @@ def canonical_states(n_arms, n_outcomes, n_trials):
             tasks.append((t, canon_C, canon_counts, history_str, orbit_sequence_count(canon_C)))
     return tasks
 
+## label prefix marking a known room's history_str (see `known_room_states`)
+KNOWN_PREFIX = 'known:'
+
+
+def known_room_states(n_arms, n_outcomes, max_split=None):
+    """Enumerate canonical KNOWN rooms: the true transitions are given, each arm
+    split evenly over 1..`max_split` outcomes (default n_outcomes).
+
+    A known room is its 0/1 support matrix S (p(o|a) = S[a, o] / S[a].sum()),
+    canonicalised under arm x outcome relabelling like `canonical_states`. Supports
+    may overlap between arms. Returns (t, S, canon_counts, history_str, orbit_size)
+    tuples in the layout of `canonical_states`, with t = NaN (no observations),
+    history_str = KNOWN_PREFIX + the support's label, and the orbit of the matrix.
+    """
+    max_split = n_outcomes if max_split is None else int(max_split)
+    supports = [s for k in range(1, max_split + 1)
+                for s in itertools.combinations(range(n_outcomes), k)]
+    seen = {}
+    for rows in itertools.product(supports, repeat=n_arms):
+        S = np.zeros((n_arms, n_outcomes), dtype=int)
+        for a, s in enumerate(rows):
+            S[a, list(s)] = 1
+        canon_S, key = canonical_count_matrix(S)
+        seen.setdefault(key, canon_S)
+
+    tasks = []
+    for canon_S in seen.values():
+        canon_counts, label = array_to_hist(canon_S, n_arms, n_outcomes)
+        tasks.append((np.nan, canon_S, canon_counts, KNOWN_PREFIX + label, orbit_size(canon_S)))
+    return tasks
+
 ## useful func for converting canonical count matrices to history_counts representation
 def array_to_hist(canon_C, n_arms, n_outcomes):
     canon_counts = tuple(

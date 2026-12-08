@@ -965,9 +965,10 @@ def _diag_emp_row(t, counts_array, canon_counts, history_str,
     elif room_selection:
         counts_array = np.asarray(counts_array)
         n_AFC = counts_array.shape[0]
+        known = [h.startswith(KNOWN_PREFIX) for h in history_str] # known rooms: true transitions given (see `known_room_states`)
         Qs = np.zeros((n_ell, n_AFC))
         for r in range(n_AFC):
-            Qs[:, r] = agent.leaf_value(counts_array[r]) ## i.e. Q is given by the empowerment afforded by the room's belief state, for every ell
+            Qs[:, r] = agent.leaf_value(counts_array[r], known=known[r]) ## i.e. Q is given by the empowerment afforded by the room's belief state, for every ell
 
     ## if just a single action, MI is taken over single step
     if h_remaining == 1:
@@ -1026,7 +1027,8 @@ def _diag_emp_row(t, counts_array, canon_counts, history_str,
             row[f't_{r}'] = t[r]
             row[f'history_str_{r}'] = history_str[r]
             row[f'history_{r}'] = canon_counts[r]
-            row[f'LML_{r}'] = agent.marginal_likelihood(counts_array[r])
+            row[f'known_{r}'] = known[r]
+            row[f'LML_{r}'] = np.nan if known[r] else agent.marginal_likelihood(counts_array[r])
             row[f'emp_mean_{r}'] = float(ell_w0s @ Qs[:, r]) # prior-weighted E_ell[emp of room r]
             row[f'p_marg_{r}'] = p_marg[r]
             row[f'best_room_frac_{r}'] = frac[r]
@@ -1156,12 +1158,13 @@ def _diag_model_row(t, counts_array, canon_counts, history_str,
     ## Q-values = emp of each room
     else:
         n_AFC = counts_array.shape[0]
+        known = [h.startswith(KNOWN_PREFIX) for h in history_str] # known rooms: true transitions given (see `known_room_states`)
         Qs_emp = np.zeros((n_ell, n_AFC))
         for r in range(n_AFC):
-            Qs_emp[:, r] = emp_agent.leaf_value(counts_array[r]) # (n_ell, n_AFC)
+            Qs_emp[:, r] = emp_agent.leaf_value(counts_array[r], known=known[r]) # (n_ell, n_AFC)
         Q_info = np.zeros(n_AFC)
         for r in range(n_AFC):
-            Q_info[r] = info_agent.leaf_value(counts_array[r])[0] # (n_AFC,)
+            Q_info[r] = info_agent.leaf_value(counts_array[r], known=known[r])[0] # (n_AFC,)
 
     ### p(a|h,m) for each model
 
@@ -1331,7 +1334,8 @@ def _diag_model_row(t, counts_array, canon_counts, history_str,
             row[f't_{r}'] = t[r]
             row[f'history_str_{r}'] = history_str[r]
             row[f'history_{r}'] = canon_counts[r]
-            row[f'LML_{r}'] = emp_agent.marginal_likelihood(counts_array[r]) # belief-model property, shared by both agents
+            row[f'known_{r}'] = known[r]
+            row[f'LML_{r}'] = np.nan if known[r] else emp_agent.marginal_likelihood(counts_array[r]) # belief-model property, shared by both agents
             row[f'p_marg_{r}'] = p_marg_model[r]
             for k, m in enumerate(models):
                 row[f'p_marg_{m}_{r}'] = p_marg_all[k, r]
@@ -1378,7 +1382,8 @@ def enumerate_diagnosticity(n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
                             emp_type='emp', log_ell_bounds=None, ell_prior='lognormal',
                             init_t=0, n_jobs=1,
                             target='ell', p_model=None, tie_tol=None,
-                            expt='arms', n_AFC=2, n_room_samples=None, normalise_q=False):
+                            expt='arms', n_AFC=2, n_room_samples=None, normalise_q=False,
+                            known_rooms=False, max_split=None):
     """Diagnosticity of every canonical history, for one of two targets.
 
     Mirrors `enumerate_curves`: the same canonical-history enumeration, the same
@@ -1402,7 +1407,10 @@ def enumerate_diagnosticity(n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
                 tuples (so one can recur), seeded by `seed`. Rows carry a
                 `pair` index and per-room `t_{r}`, `history_str_{r}`,
                 `orbit_size_{r}` etc; `history_str_{r}` joins against the
-                'arms' output.
+                'arms' output. `known_rooms=True` adds KNOWN rooms to the pool
+                (true transitions given, each arm split evenly over 1..`max_split`
+                outcomes; see `known_room_states`), labelled 'known:...' with
+                t = NaN, LML = NaN and `known_{r}` = True.
 
     `target` selects WHAT the action is diagnostic OF:
       - 'ell'   (default): I(A;ell|h) -- which ell, within the empowerment model
@@ -1471,10 +1479,11 @@ def enumerate_diagnosticity(n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
     states = canonical_states(n_arms, n_outcomes, n_trials)
     states = [s for s in states if int(s[0]) >= init_t]
 
+    known_states = _known_states(expt, known_rooms, n_arms, n_outcomes, max_split)
     if expt == 'rooms':
         ## rooms are valued at their leaf, so a single dummy horizon of 0
         horizons = [0]
-        states = _room_tuples(states, n_AFC, n_room_samples, seed)
+        states = _room_tuples(states + known_states, n_AFC, n_room_samples, seed)
     elif horizons is None:
         # horizons = [n_trials]
         horizons = [1]
@@ -1495,7 +1504,7 @@ def enumerate_diagnosticity(n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
                 ## deepest leaf valued: rooms at their own state (t <= n_trials - 1); arms one pull past the last choice (t = n_trials)
                 max_leaf_t = n_trials - (expt == 'rooms')
                 q_bounds = (leaf_q_bounds(n_arms, n_outcomes, max_leaf_t, alpha, cost,
-                                          ell_samples, ell_w0s, mode=normalise_q)
+                                          ell_samples, ell_w0s, mode=normalise_q, known_states=known_states)
                             if normalise_q else (None, None))
                 block = _run_diag_rows(target, states, args, n_jobs, desc, ell_w0s, q_bounds)
                 if normalise_q == 'prior':
@@ -1516,11 +1525,21 @@ def enumerate_diagnosticity(n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
     df['expt'] = expt
     df['ell_prior'] = ell_prior
     df['normalise_q'] = normalise_q
+    df['known_rooms'] = bool(known_rooms)
     for k, v in _emp_type_cols(emp_type, log_ell_bounds).items():
         df[k] = v
     if ell_prior == 'lognormal':
         df['prior_loc'], df['prior_scale'] = LOG_ELL_PRIOR
     return df
+
+
+def _known_states(expt, known_rooms, n_arms, n_outcomes, max_split):
+    """The known rooms to add to the pool (`known_room_states`), or [] when `known_rooms` is off."""
+    if not known_rooms:
+        return []
+    if expt != 'rooms':
+        raise ValueError("known_rooms only applies to expt='rooms'")
+    return known_room_states(n_arms, n_outcomes, max_split)
 
 
 def _diag_ell_grid(target, emp_type, n_samples, log_ell_bounds, ell_prior):
@@ -1539,7 +1558,7 @@ def _diag_ell_grid(target, emp_type, n_samples, log_ell_bounds, ell_prior):
                              log_ell_bounds=log_ell_bounds, prior=ell_prior)
 
 
-def leaf_q_bounds(n_arms, n_outcomes, n_trials, alpha, cost, ells, ell_w0s, mode='prior'):
+def leaf_q_bounds(n_arms, n_outcomes, n_trials, alpha, cost, ells, ell_w0s, mode='prior', known_states=None):
     """Value bounds for the emp agent and the info agent (none), by `mode`.
 
     mode='analytic': each ell's own range of Emp = sum_o m_o^ell, m_o = max_a p(o|a),
@@ -1572,6 +1591,9 @@ def leaf_q_bounds(n_arms, n_outcomes, n_trials, alpha, cost, ells, ell_w0s, mode
     In the analytic modes, the info agent's leaf is left as it is, already normalised by the
     variance of the empty prior, so it gets no bounds.
 
+    `known_states` (from `known_room_states`) adds known rooms to the histories in
+    'prior' mode, so their values (info = 1, emp up to min(N, K)) fall inside the range.
+
     Returns ((lo, hi), (lo_info, hi_info)) in 'prior' mode, ((lo, hi), None) otherwise,
     as (emp, info) `q_bounds` for `make_agent`.
     """
@@ -1597,7 +1619,9 @@ def leaf_q_bounds(n_arms, n_outcomes, n_trials, alpha, cost, ells, ell_w0s, mode
     ## each ell's best leaf value over every history of 0..n_trials pulls (canonical_states stops one short, hence +1)
     states = canonical_states(n_arms, n_outcomes, n_trials + 1)
     emp_agent = make_agent(n_arms, n_outcomes, alpha, ells, cost=cost)
-    emp_leaves = np.array([emp_agent.leaf_value(C) for (_, C, _, _, _) in states]) # (n_states, n_ells)
+    known_states = [] if known_states is None else list(known_states)
+    emp_leaves = np.array([emp_agent.leaf_value(C) for (_, C, _, _, _) in states]
+                          + [emp_agent.leaf_value(S, known=True) for (_, S, _, _, _) in known_states]) # (n_states, n_ells)
     lo, hi = emp_leaves.min(axis=0), emp_leaves.max(axis=0) # (n_ells,)
 
     ## prior-weighted average of the per-ell mins and maxes
@@ -1608,7 +1632,8 @@ def leaf_q_bounds(n_arms, n_outcomes, n_trials, alpha, cost, ells, ell_w0s, mode
 
     ## info agent's worst and best leaf values over the same histories (no ell, so no averaging)
     info_agent = make_agent(n_arms, n_outcomes, alpha, None, cost=cost)
-    info_leaves = np.array([info_agent.leaf_value(C)[0] for (_, C, _, _, _) in states])
+    info_leaves = np.array([info_agent.leaf_value(C)[0] for (_, C, _, _, _) in states]
+                           + [info_agent.leaf_value(S, known=True)[0] for (_, S, _, _, _) in known_states])
     return (emp_lo, emp_hi), (float(info_leaves.min()), float(info_leaves.max()))
 
 
@@ -1729,7 +1754,8 @@ def greedy_design(n_select, n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
                   emp_type='emp', log_ell_bounds=None, ell_prior='lognormal',
                   init_t=0, target='ell', p_model=None,
                   expt='arms', n_AFC=2, n_room_samples=None,
-                  repeats='no_elements', max_branches=1024, normalise_q=False):
+                  repeats='no_elements', max_branches=1024, normalise_q=False,
+                  known_rooms=False, max_split=None):
     """Greedily choose `n_select` trials that are jointly diagnostic.
 
     `enumerate_diagnosticity` scores each trial under the prior alone. Here the
@@ -1765,7 +1791,8 @@ def greedy_design(n_select, n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
     each trial is one history, so 'no_pairs' and 'no_elements' are the same.
 
     Only one-step choices: 'rooms', or 'arms' with horizon 1. Candidates are the
-    canonical histories (from `init_t`) or `_room_tuples` of them.
+    canonical histories (from `init_t`) or `_room_tuples` of them, plus the known
+    rooms when `known_rooms` (see `enumerate_diagnosticity`).
 
     Returns a DataFrame with one row per (alpha, cost, step): the chosen trial,
     `gain` (what it adds), `mi_cum` (the running total), `mi_single` (its score
@@ -1822,8 +1849,9 @@ def greedy_design(n_select, n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
     ### candidates (i.e. histories/trials)
     states = canonical_states(n_arms, n_outcomes, n_trials)
     states = [s for s in states if int(s[0]) >= init_t]
+    known_states = _known_states(expt, known_rooms, n_arms, n_outcomes, max_split)
     if expt == 'rooms':
-        states = _room_tuples(states, n_AFC, n_room_samples, seed)
+        states = _room_tuples(states + known_states, n_AFC, n_room_samples, seed)
     horizon = 0 if expt == 'rooms' else 1  # rooms are valued at their leaf; arms are one-step
     print('greedy design over', len(states), 'candidate trials')
 
@@ -1837,7 +1865,7 @@ def greedy_design(n_select, n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
             ## deepest leaf valued: rooms at their own state (t <= n_trials - 1); arms one pull past the last choice (t = n_trials)
             max_leaf_t = n_trials - (expt == 'rooms')
             q_bounds = (leaf_q_bounds(n_arms, n_outcomes, max_leaf_t, alpha, cost,
-                                      ell_samples, ell_w0s, mode=normalise_q)
+                                      ell_samples, ell_w0s, mode=normalise_q, known_states=known_states)
                         if normalise_q else (None, None))
             emp_agent = make_agent(n_arms, n_outcomes, alpha, ell_samples, termination_arm, cost, q_bounds=q_bounds[0])
             info_agent = (make_agent(n_arms, n_outcomes, alpha, None, termination_arm, cost, q_bounds=q_bounds[1])
@@ -1859,8 +1887,9 @@ def greedy_design(n_select, n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
                 else:
                     for r, h in enumerate(hs):
                         if h not in leaf:
-                            leaf[h] = (emp_agent.leaf_value(C[r]),
-                                       info_agent.leaf_value(C[r])[0] if target == 'model' else None)
+                            known = h.startswith(KNOWN_PREFIX) # known room: true transitions given
+                            leaf[h] = (emp_agent.leaf_value(C[r], known=known),
+                                       info_agent.leaf_value(C[r], known=known)[0] if target == 'model' else None)
                     Qs = np.stack([leaf[h][0] for h in hs], axis=1)      # (n_ell, n_AFC)
                     P = _softmax(Qs * beta_emp, axis=1)
                     if target == 'model':
@@ -1956,6 +1985,7 @@ def greedy_design(n_select, n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
                         row[f't_{r}'] = t[r]
                         row[f'history_str_{r}'] = hs[r]
                         row[f'history_{r}'] = cc[r]
+                        row[f'known_{r}'] = hs[r].startswith(KNOWN_PREFIX)
                         row[f'orbit_size_{r}'] = orbit[r]
                 else:
                     row.update({'t': t, 'history_str': hs, 'history': cc, 'orbit_size': orbit})
@@ -1966,6 +1996,7 @@ def greedy_design(n_select, n_arms=2, n_outcomes=4, n_trials=6, alphas=(0.1,),
     df['expt'] = expt
     df['ell_prior'] = ell_prior
     df['normalise_q'] = normalise_q
+    df['known_rooms'] = bool(known_rooms)
     for k, v in _emp_type_cols(emp_type, log_ell_bounds).items():
         df[k] = v
     if ell_prior == 'lognormal':

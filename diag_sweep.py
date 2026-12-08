@@ -62,6 +62,12 @@ def main():
     if parser.parse_known_args()[0].expt == 'rooms':
         parser.add_argument('--n_AFC', type=int, default=2)
         parser.add_argument('--n_room_samples', type=int, default=None)
+        parser.add_argument('--known_rooms', action='store_true',
+                            help="Also offer KNOWN rooms, whose true transitions are given: each arm "
+                                 "split evenly over 1..--max_split outcomes (see `known_room_states`).")
+        parser.add_argument('--max_split', type=int, default=None,
+                            help="--known_rooms only: most outcomes an arm's transitions split over "
+                                 "(default: n_outcomes).")
 
     args = parser.parse_args()
 
@@ -95,6 +101,8 @@ def run_one(args):
             f'{args.n_trials}trials_{tag}')
     if args.expt=='rooms':
         stem += f'_{args.n_AFC}AFC'
+        if args.known_rooms:
+            stem += '_known' + ('' if args.max_split is None else f'_split{args.max_split}')
     stem += f'_{args.target}'
     stem += f'_{args.ell_prior}'
     if args.emp_type != ['emp']:
@@ -125,6 +133,7 @@ def run_one(args):
             p_model=None if args.p_model is None else tuple(args.p_model),
             expt=args.expt, n_AFC=getattr(args, 'n_AFC', 2),
             n_room_samples=getattr(args, 'n_room_samples', None),
+            known_rooms=getattr(args, 'known_rooms', False), max_split=getattr(args, 'max_split', None),
             repeats=args.repeats, max_branches=args.max_branches,
             normalise_q=args.normalise_q,
         )
@@ -145,6 +154,7 @@ def run_one(args):
         p_model=None if args.p_model is None else tuple(args.p_model),
         expt=args.expt, n_AFC=getattr(args, 'n_AFC', 2),
         n_room_samples=getattr(args, 'n_room_samples', None),
+        known_rooms=getattr(args, 'known_rooms', False), max_split=getattr(args, 'max_split', None),
         normalise_q=args.normalise_q,
     )
     return stem, df_diag

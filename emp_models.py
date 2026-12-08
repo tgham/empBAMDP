@@ -58,8 +58,12 @@ class EmpAgent:
     def clear_cache(self):
         self._V, self._Q, self._logP = {}, {}, {}
 
-    def leaf_value(self, counts):
-        """(n_params,) value of ending in belief state `counts`."""
+    def leaf_value(self, counts, known=False):
+        """(n_params,) value of ending in belief state `counts`.
+
+        KNOWN ROOMS (`known=True`): `counts` is instead a 0/1 support matrix S whose
+        true transitions are given, p(o|a) = S[a, o] / sum_o' S[a, o'] (each arm split
+        evenly over its support), so there is no posterior uncertainty and no pulls taken."""
         raise NotImplementedError
 
     def _normalise(self, v):
@@ -79,8 +83,10 @@ class EmpAgent:
         logB0 = K * gammaln(a) - gammaln(K * a)                # log B(alpha * 1_K), per arm
         return float(num - den - self.n_arms * logB0)
 
-    def predictive(self, counts):
-        """Posterior predictive matrix p(o|a,h), shape (A, O)."""
+    def predictive(self, counts, known=False):
+        """Posterior predictive matrix p(o|a,h), shape (A, O); the true p(o|a) of a known room's support matrix if `known`."""
+        if known:
+            return counts / counts.sum(axis=1, keepdims=True)
         a = self.alpha + counts
         return a / a.sum(axis=1, keepdims=True)
 
@@ -174,17 +180,18 @@ class EmpowermentAgent(EmpAgent):
         #     self._emp_norm = self.n_arms
         self._emp_norm = self.n_outcomes
 
-    def leaf_value(self, counts):
+    def leaf_value(self, counts, known=False):
 
         ## calculate skewed expectation for all ells at once
-        max_p = self.predictive(counts).max(axis=0)
+        max_p = self.predictive(counts, known).max(axis=0)
         emp = (max_p[None, :] ** self.ells[:, None]).sum(axis=1)
 
         ## normalise
         # emp /= self._emp_norm
 
-        ## cost is determined by number of pulls taken already - i.e. reachable reward enters into expectation calculation
-        return self._normalise(emp * (1 - counts.sum() * self.cost))
+        ## cost is determined by number of pulls taken already - i.e. reachable reward enters into expectation calculation (none in a known room)
+        n_pulls = 0 if known else counts.sum()
+        return self._normalise(emp * (1 - n_pulls * self.cost))
 
 
 class InfoSeekingAgent(EmpAgent):
@@ -207,7 +214,11 @@ class InfoSeekingAgent(EmpAgent):
         a0 = a.sum(axis=1, keepdims=True)
         return a * (a0 - a) / (a0 ** 2 * (a0 + 1))
 
-    def leaf_value(self, counts):
+    def leaf_value(self, counts, known=False):
+
+        ## known room: no posterior variance left, and no pulls taken
+        if known:
+            return self._normalise(np.array([1.0]))
 
         ## normalise var
         var = 1 - (self._var(counts).sum() / self._var_norm)
