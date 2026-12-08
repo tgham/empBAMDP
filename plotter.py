@@ -1,4 +1,5 @@
 import re
+import os
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -8,7 +9,7 @@ from matplotlib.patches import Rectangle, Circle
 from matplotlib.lines import Line2D
 from matplotlib.legend_handler import HandlerBase
 from scipy.special import softmax
-from matplotlib.colors import LogNorm
+from matplotlib.colors import LogNorm, same_color
 
 
 def _split_counts_str(h):
@@ -759,12 +760,24 @@ def history_glyph_artists(history, center=(0., 0.), size=1., action_colors=None,
     return artists
 
 
-def draw_history_glyph(ax, history, center=(0., 0.), size=1., **kwargs):
+AGENT_IMG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                              'expt', 'Experiment6 - rooms', 'img', 'Agent.png')
+_agent_img = None
+
+
+def draw_history_glyph(ax, history, center=(0., 0.), size=1., show_agent=True, **kwargs):
     """Add a history glyph to `ax` in data coords (see history_glyph_artists).
-    Tokens are circles, so use an equal-aspect axis to keep them round."""
+    Tokens are circles, so use an equal-aspect axis to keep them round.
+    With `show_agent`, the agent image is drawn in the centre cell."""
+    global _agent_img
     artists = history_glyph_artists(history, center=center, size=size, **kwargs)
     for art in artists:
         ax.add_patch(art)
+    if show_agent:
+        if _agent_img is None:
+            _agent_img = plt.imread(AGENT_IMG_PATH)
+        cx, cy, h = center[0], center[1], 0.4 * size
+        ax.imshow(_agent_img, extent=(cx - h, cx + h, cy - h, cy + h), zorder=3)
     return artists
 
 
@@ -828,9 +841,10 @@ def history_glyph_legend(ax, histories, colors, action_colors=None,
                      handler_map={_HistoryHandle: handler}, **legend_kw)
 
 
-def plot_emp_curves(df_curves, y='emp', temp=1.0, log_x=True, figsize=(7, 4.5),
+def plot_emp_curves(df_curves, y='emp', beta=1.0, log_x=True, figsize=(7, 4.5),
                     cmap='viridis', suptitle=None, history_repr='text',
-                    action_colors=None, glyph_labels=False, show_info=True):
+                    action_colors=None, glyph_labels=False, show_info=True,
+                    ax=None):
     """Plot a per-history quantity vs ell for every history in `df_curves`
     on one axis, one line per history, coloured by history (ordered by t,
     then history_str, along `cmap`). Returns (fig, ax).
@@ -851,12 +865,20 @@ def plot_emp_curves(df_curves, y='emp', temp=1.0, log_x=True, figsize=(7, 4.5),
     in the legend), 'glyph' (legend of line sample + history glyph) or 'inset'
     (a side panel with one glyph per history, underlined in its curve colour).
     `action_colors` colours glyph tokens by action; `glyph_labels` also
-    prints the history strings next to the glyphs.
+    prints the history strings next to the glyphs; 'none' draws no history
+    key at all.
+
+    With `ax`, the curves are drawn into that existing axis (no new figure,
+    no tight_layout), e.g. as one panel of a bigger figure; `history_repr`
+    must then not be 'inset'.
     """
     if y not in ('emp', 'p'):
         raise ValueError(f"y must be 'emp' or 'p', got {y!r}")
-    if history_repr not in ('text', 'glyph', 'inset'):
-        raise ValueError(f"history_repr must be 'text', 'glyph' or 'inset', got {history_repr!r}")
+    if history_repr not in ('text', 'glyph', 'inset', 'none'):
+        raise ValueError(f"history_repr must be 'text', 'glyph', 'inset' or 'none', got {history_repr!r}")
+    if ax is not None and history_repr == 'inset':
+        raise ValueError("history_repr='inset' needs its own figure; pass ax=None")
+    ax_given = ax is not None
     histories = (df_curves[['t', 'history_str']]
                  .drop_duplicates()
                  .sort_values(['t', 'history_str'])['history_str']
@@ -870,7 +892,7 @@ def plot_emp_curves(df_curves, y='emp', temp=1.0, log_x=True, figsize=(7, 4.5),
     emp =(df_curves.pivot(index='ell', columns='history_str', values='current_emp')
            .sort_index()[histories])
     if y == 'p':
-        vals = pd.DataFrame(softmax(emp.values / temp, axis=1),
+        vals = pd.DataFrame(softmax(emp.values * beta, axis=1),
                             index=emp.index, columns=emp.columns)
         y_label = 'p'
     else:
@@ -880,7 +902,7 @@ def plot_emp_curves(df_curves, y='emp', temp=1.0, log_x=True, figsize=(7, 4.5),
     if show_info and 'current_info' in df_curves.columns:
         info = df_curves.groupby('history_str')['current_info'].first()[histories]
         if y == 'p':
-            info = pd.Series(softmax(info.values / temp), index=info.index)
+            info = pd.Series(softmax(info.values * beta), index=info.index)
 
     if history_repr == 'inset':
         ## side panel of glyphs, roughly as tall as the main axis
@@ -900,8 +922,10 @@ def plot_emp_curves(df_curves, y='emp', temp=1.0, log_x=True, figsize=(7, 4.5),
             gax.set_ylim(-1.9, 1.55)
             gax.plot([-1.2, 1.2], [-1.75, -1.75], color=color, lw=2.5,
                      solid_capstyle='butt')
-    else:
+    elif ax is None:
         fig, ax = plt.subplots(figsize=figsize)
+    else:
+        fig = ax.figure
 
     for color, history_str in zip(colors, histories):
         ax.plot(vals.index, vals[history_str], '-', color=color,
@@ -930,7 +954,9 @@ def plot_emp_curves(df_curves, y='emp', temp=1.0, log_x=True, figsize=(7, 4.5),
                              ncol=int(np.ceil(len(histories) / rows_fit)))
     if suptitle is not None:
         ax.set_title(suptitle, fontsize=12, fontweight='bold')
-    if history_repr != 'inset':  # tight_layout fights the glyph subgridspec
+    ## tight_layout fights the glyph subgridspec, and a caller-owned figure
+    ## does its own layout
+    if history_repr != 'inset' and not ax_given:
         fig.tight_layout()
     return fig, ax
 
@@ -1318,6 +1344,375 @@ def plot_heatmap(
         return figs_by_t[None]
     return figs_by_t
 
+
+## display names for fitted model / participant groups
+MODEL_TITLES = {
+    'emp_lo': r'$\ell < 1$',
+    'emp_hi': r'$\ell > 1$',
+    'info': 'Info-seeker',
+}
+
+
+def plot_pair_choices(df, id_col='id', max_n_cols=4, panel_size=(2.4, 2.4),
+                      show_glyph=True, glyph_labels=False, action_colors=None,
+                      cmap='RdBu', order='trial', suptitle=None, seed=0,
+                      df_curves=None, beta=1.0, show_info=True, log_x=True,
+                      curve_width=1.0, curve_rooms='both', group_col='best_model',
+                      group_colors=None):
+    """Participants' choices on each pair of histories (rooms), one panel per
+    `history_str_pair`. Expects the choice table from
+    `load_data_rooms.load_directory(...)['choice']`: one row per choice with
+    `history_str_0`, `history_str_1`, `history_str_pair` and `chosen_option`
+    (0 / 1).
+
+    Each panel shows P(choose history_str_0) -- the 'left' room: one dot per
+    participant (their mean over repeats of that pair), coloured by `cmap`,
+    and the group mean +- SEM across participants in black. With
+    `show_glyph`, both rooms' glyphs are drawn above the panel (left room
+    first), each underlined in the colour of its end of `cmap`, matching the
+    dot colours (p = 1 -> left room).
+
+    With `df_curves` (from `enumerate_curves`, filtered to a single alpha /
+    horizon / cost, as for `plot_emp_curves`), each panel gets a second axis
+    to the right, sharing the y-axis, drawn by `plot_emp_curves(y='p')` on
+    the pair's two rooms: each room's softmax(beta * current_emp) vs ell, and
+    with `show_info` its info-seeker softmax(beta * current_info) dashed. The
+    curves are coloured like the glyph underlines (left room = top of
+    `cmap`). `curve_width` is that axis's width as a multiple of
+    panel_size[0] (the data axis shrinks to half width).
+
+    With two rooms P(right) = 1 - P(left), so the y-axis is shared with the
+    data either way; `curve_rooms` picks what the model axis shows:
+      - 'both' (default, as in `plot_emp_curves`): both rooms' curves, each
+        with its data mean +- SEM band in its colour (right at 1 - mean).
+      - 'left': only the left room's curve, info line and data band, so every
+        line on the axis is P(choose left room), like the dots.
+
+    Within each pair the room with more presses (`n_presses_0/1`) is the
+    left room, as in `plot_choice_vectors`, so P(choose left room) =
+    P(chose more presses). If `group_col` (default 'best_model') is in `df`,
+    each participant's dot is coloured by their group (`group_colors`, a
+    {group: colour} dict; default emp_lo orange, emp_hi purple, info brown, others pink / grey /
+    olive; red, blue and green are avoided as the glyph tokens use them)
+    instead of by `cmap`, with a legend. Each group then gets its own
+    (jittered) column within the panel, with that group's mean +- SEM in its
+    colour (instead of the black mean over all participants).
+
+    `order` sets the panel order: 'trial' (by trial_id) or 'p' (by group mean
+    P(choose left room), highest first).
+
+    Returns (fig, axes): axes is (n_rows, n_cols) of data axes, or with
+    `df_curves` (n_rows, n_cols, 2) with [..., 0] data and [..., 1] model.
+    """
+    if order not in ('trial', 'p'):
+        raise ValueError(f"order must be 'trial' or 'p', got {order!r}")
+    if curve_rooms not in ('both', 'left'):
+        raise ValueError(f"curve_rooms must be 'both' or 'left', got {curve_rooms!r}")
+    ## left room = the one with more presses (ties keep history_str_0 left);
+    ## p0 = P(choose left room)
+    swap = (df['n_presses_1'] > df['n_presses_0']).to_numpy()
+    chosen = df['chosen_option'].astype(float).to_numpy()
+    d = df.assign(h_left=np.where(swap, df['history_str_1'], df['history_str_0']),
+                  h_right=np.where(swap, df['history_str_0'], df['history_str_1']),
+                  p0=np.where(swap, chosen, 1 - chosen))
+    has_groups = group_col is not None and group_col in d.columns
+    agg = {'p0': 'mean'}
+    if has_groups:
+        agg[group_col] = 'first'
+    per_subj = d.groupby(['trial_id', id_col]).agg(agg).reset_index()
+    stats = (per_subj.groupby('trial_id')['p0']
+             .agg(['mean', 'sem', 'count'])
+             .join(d.groupby('trial_id')[['h_left', 'h_right']].first())
+             .reset_index())
+    if order == 'p':
+        stats = stats.sort_values('mean', ascending=False)
+    else:
+        stats = stats.sort_values('trial_id')
+
+    if has_groups:
+        ## MODEL_TITLES' models first, in its order, then any others
+        present = per_subj[group_col].dropna().unique()
+        groups = ([g for g in MODEL_TITLES if g in present]
+                  + sorted(g for g in present if g not in MODEL_TITLES))
+        ## avoid red / blue / green, which the room glyphs' tokens use
+        defaults = {'emp_lo': 'tab:orange', 'emp_hi': 'tab:purple', 'info': 'tab:brown'}
+        ## the rest of tab10 minus its blue, orange, green, red, purple, brown, cyan
+        tab = iter([c for i, c in enumerate(plt.get_cmap('tab10').colors)
+                    if i in (6, 7, 8)] * 5)
+        group_colors = {**{g: defaults[g] if g in defaults else next(tab)
+                           for g in groups},
+                        **(group_colors or {})}
+        ## participants without a group: grey, in a last column
+        if per_subj[group_col].isna().any():
+            groups = groups + [None]
+            group_colors[None] = '0.6'
+        ## one column per group over x in [-0.45, 0.45]; dots jittered within
+        ## +-35% of their column's width
+        col_w = 0.9 / len(groups)
+        col_x = {g: -0.45 + col_w * (i + 0.5) for i, g in enumerate(groups)}
+
+    has_curves = df_curves is not None
+    if has_curves:
+        curve_hists = set(df_curves['history_str'])
+        show_info = show_info and 'current_info' in df_curves.columns
+    
+    n_p = len(stats)
+    ncols = min(max_n_cols, n_p)
+    nr = (n_p + ncols - 1) // ncols
+    glyph_frac = 0.45 if show_glyph else 0.
+    panel_h = panel_size[1] * (1 + glyph_frac)
+    cell_w = panel_size[0] * ((0.5 + curve_width) if has_curves else 1.)
+    m_left, m_right = 0.7, 0.3
+    fig_w = cell_w * ncols + m_left + m_right
+    ## legend entries (see the fig.legend below), wrapped to fit the width at
+    ## ~2 inches per entry; the top margin grows with its rows
+    n_leg = (((6 if curve_rooms == 'both' else 4) - (0 if show_info else 1)
+              if has_curves else 0)
+             + (len(groups) if has_groups else 0))
+    leg_ncol = max(1, min(n_leg, int(fig_w // 2.1)))
+    leg_rows = -(-n_leg // leg_ncol) if n_leg else 0
+    m_bottom = 0.6 if has_curves else 0.3
+    m_top = 0.6 + 0.22 * leg_rows if n_leg else 0.7
+    figsize = (fig_w,
+               nr * panel_h + m_bottom + m_top)
+    fig = plt.figure(figsize=figsize)
+    outer = fig.add_gridspec(
+        nr, ncols,
+        left=m_left / figsize[0], right=1 - m_right / figsize[0],
+        bottom=m_bottom / figsize[1], top=1 - m_top / figsize[1],
+        wspace=0.2 if has_curves else 0.3,
+        hspace=(0.3 if has_curves else 0.15) if show_glyph else 0.6)
+    axes = np.empty((nr, ncols), dtype=object)
+    curve_axes = np.empty((nr, ncols), dtype=object)
+    glyph_axes = np.empty((nr, ncols), dtype=object)
+    for i in range(nr):
+        for j in range(ncols):
+            n_sub = 2 if has_curves else 1
+            inner = outer[i, j].subgridspec(
+                2 if show_glyph else 1, n_sub,
+                height_ratios=[glyph_frac, 1] if show_glyph else None,
+                width_ratios=[0.5, curve_width] if has_curves else None,
+                hspace=0.12 if glyph_labels else 0.05, wspace=0.08)
+            row = 1 if show_glyph else 0
+            if show_glyph:
+                glyph_axes[i, j] = fig.add_subplot(inner[0, :])
+            axes[i, j] = fig.add_subplot(inner[row, 0])
+            if has_curves:
+                curve_axes[i, j] = fig.add_subplot(inner[row, 1], sharey=axes[i, j])
+
+    cm = plt.get_cmap(cmap)
+    rng = np.random.default_rng(seed)
+    for k, row in enumerate(stats.itertuples(index=False)):
+        ax = axes.flat[k]
+        h0, h1 = row.h_left, row.h_right
+        sem = row.sem if np.isfinite(row.sem) else 0.
+        subj = per_subj.loc[per_subj['trial_id'] == row.trial_id]
+        if has_groups:
+            for g in groups:
+                ps = subj.loc[subj[group_col].isna() if g is None
+                              else subj[group_col] == g, 'p0'].to_numpy()
+                if len(ps) == 0:
+                    continue
+                xs = col_x[g] + rng.uniform(-0.35, 0.35, len(ps)) * col_w
+                ax.scatter(xs, ps, color=group_colors[g], s=18,
+                           edgecolors='0.3', linewidths=0.3, alpha=0.6, zorder=2)
+                g_sem = ps.std(ddof=1) / np.sqrt(len(ps)) if len(ps) > 1 else 0.
+                ax.errorbar(col_x[g], ps.mean(), yerr=g_sem, fmt='o',
+                            color=group_colors[g], mec='k', mew=0.8, ms=6,
+                            ecolor='k', elinewidth=1.2, capsize=3, zorder=3)
+        else:
+            ps = subj['p0'].to_numpy()
+            xs = rng.uniform(-0.25, 0.25, len(ps))
+            ax.scatter(xs, ps, c=cm(ps), s=22, edgecolors='0.3', linewidths=0.4,
+                       alpha=0.85, zorder=2)
+            ax.errorbar(0, row.mean, yerr=sem, fmt='o', color='k', ms=7,
+                        capsize=4, lw=1.5, zorder=3)
+        ax.axhline(0.5, color='0.4', linestyle='--', linewidth=1, zorder=1)
+        ax.set_xlim(-0.5, 0.5)
+        ax.set_ylim(-0.05, 1.05)
+        ax.set_xticks([])
+        ax.grid(alpha=0.25, axis='y')
+        if k % ncols == 0:
+            ax.set_ylabel('P(choose left room)' if show_glyph
+                          else 'P(choose more presses)')
+        if show_glyph:
+            _draw_room_pair_glyphs(glyph_axes.flat[k], (h0, h1), cmap,
+                                   action_colors=action_colors,
+                                   labels=glyph_labels)
+        else:
+            ax.set_title(f'{h0} | {h1}', fontsize=8, loc='left')
+
+        if has_curves:
+            cax = curve_axes.flat[k]
+            ## data band per room shown, in that room's colour: left at the
+            ## mean, right mirrored at 1 - mean (P(right) = 1 - P(left))
+            bands = [(row.mean, cm(1.0))]
+            if curve_rooms == 'both':
+                bands.append((1 - row.mean, cm(0.0)))
+            for m, c in bands:
+                cax.axhspan(m - sem, m + sem, color=c, alpha=0.15, lw=0, zorder=1)
+                cax.axhline(m, color=c, lw=0.8, alpha=0.6, zorder=1.2)
+            if h0 in curve_hists and h1 in curve_hists:
+                sub = df_curves[df_curves['history_str'].isin([h0, h1])]
+                ## plot_emp_curves colours its histories cmap(0), cmap(1) in
+                ## (t, history_str) order; flip the cmap when needed so the
+                ## left room gets cmap(1), as in its glyph underline
+                first = (sub[['t', 'history_str']].drop_duplicates()
+                         .sort_values(['t', 'history_str'])['history_str'].iloc[0])
+                plot_emp_curves(sub, y='p', beta=beta, log_x=log_x,
+                                cmap=cm.reversed() if first == h0 else cm,
+                                history_repr='none', show_info=show_info, ax=cax)
+                cax.set_ylabel('')
+                if curve_rooms == 'left':
+                    ## drop the right room's curve and info line: both are
+                    ## just 1 - the left room's
+                    for line in list(cax.lines):
+                        if same_color(line.get_color(), cm(0.0)):
+                            line.remove()
+            else:
+                cax.text(0.5, 0.5, 'not in df_curves', ha='center', va='center',
+                         transform=cax.transAxes, color='grey', fontsize=8)
+                cax.set_xlabel(r'$\ell$')
+            cax.tick_params(labelleft=False)
+            cax.tick_params(axis='x', labelsize=7)
+            cax.xaxis.label.set_fontsize(8)
+
+    for k in range(n_p, nr * ncols):
+        axes.flat[k].set_visible(False)
+        if show_glyph:
+            glyph_axes.flat[k].set_visible(False)
+        if has_curves:
+            curve_axes.flat[k].set_visible(False)
+
+    handles, labels = [], []
+    if has_groups:
+        for g in groups:
+            handles.append(Line2D([], [], ls='none', marker='o', ms=6,
+                                  mfc=group_colors[g], mec='0.3', mew=0.4))
+            labels.append('no best model' if g is None
+                          else f'{MODEL_TITLES.get(g, g)} ppts')
+    if has_curves:
+        rooms = [('left', cm(1.0))] + ([('right', cm(0.0))] if curve_rooms == 'both' else [])
+        for name, c in rooms:
+            handles.append(Line2D([], [], color=c, lw=1.5))
+            labels.append(f'{name} room: model')
+        for name, c in rooms:
+            handles.append(Rectangle((0, 0), 1, 1, color=c, alpha=0.3))
+            labels.append(f'{name} room: data mean $\\pm$ SEM')
+        if show_info:
+            handles.append(Line2D([], [], color='0.3', ls='--', lw=1.2))
+            labels.append('info-seeker')
+        handles.append(Line2D([], [], color='none'))
+        labels.append(r'model: softmax($\beta$ emp), $\beta$ = ' + f'{beta:g}')
+    if handles:
+        ## centred under the title
+        fig.legend(handles, labels, loc='upper center', ncol=leg_ncol,
+                   fontsize=8, framealpha=0.9,
+                   bbox_to_anchor=(0.5, 1 - 0.4 / figsize[1]))
+
+    fig.suptitle('room choices' if suptitle is None else suptitle,
+                 fontsize=12, fontweight='bold', y=1 - 0.1 / figsize[1], va='top')
+    if has_curves:
+        axes = np.stack([axes, curve_axes], axis=-1)
+    return fig, axes
+
+
+def plot_choice_vectors(df, group_col='best_model', groups=None, exclude=('emp',),
+                        data_col='chose_more_presses',
+                        model_col='p_chose_more_presses_m*', id_col='id',
+                        show_pairs=False, glyph_labels=False, action_colors=None,
+                        cmap='RdBu', trial_height=0.6, col_width=0.6,
+                        cbar_label='p(chose more sampled)'):
+    """Per-trial mean human vs model choice probability for groups of
+    participants (e.g. by best-fitting model), side by side: each group gets a
+    Human and a Model column, each a single column of cells (one per
+    `trial_id`) on a shared 0-1 colour scale, headed by the group size and
+    the human-model correlation across trials.
+
+    With `show_pairs`, a column on the far left shows each trial's pair of
+    rooms (via `_draw_room_pair_glyphs`), aligned with the cells. The room
+    with more presses is drawn first and underlined in the top colour of
+    `cmap`, i.e. the colour of p(chose more sampled) = 1.
+
+    Returns (fig, axs): axs is (n_groups, 2) heatmap axes ([:, 0] Human,
+    [:, 1] Model), plus the pair axis as a third return value when
+    `show_pairs`.
+    """
+    if groups is None:
+        groups = [g for g in df[group_col].dropna().unique() if g not in exclude]
+    trials = np.sort(df['trial_id'].unique())
+    n_t = len(trials)
+
+    if show_pairs:
+        ## one pair per trial_id; order the rooms (more presses, fewer presses)
+        first = df.groupby('trial_id')[['history_str_0', 'history_str_1',
+                                        'n_presses_0', 'n_presses_1']].first()
+        swap = first['n_presses_1'] > first['n_presses_0']
+        pairs = {t: ((r.history_str_1, r.history_str_0) if swap[t]
+                     else (r.history_str_0, r.history_str_1))
+                 for t, r in first.iterrows()}
+        
+    ## one subfigure per group (plus the pair column), so each group can carry
+    ## its own header over its Human / Model pair
+    ## (and a last one for the colour bar, so every group gets the same width)
+    widths = (([2.3 * trial_height + 0.6] if show_pairs else [])
+              + [2 * col_width + 0.3] * len(groups) + [0.9])
+    fig = plt.figure(layout='constrained',
+                     figsize=(sum(widths) + 0.4, n_t * trial_height + 1.2))
+    sfigs = np.atleast_1d(fig.subfigures(1, len(widths), width_ratios=widths, wspace=0.02))
+
+    axs = np.empty((len(groups), 2), dtype=object)
+    for i, g in enumerate(groups):
+        sf = sfigs[i + show_pairs]
+        sub = df.loc[df[group_col] == g]
+        vecs = sub.groupby('trial_id')[[data_col, model_col]].mean().reindex(trials)
+        ## correlate the (n_trials x 2) matrices [p, 1 - p], so r doesn't
+        ## depend on which room of each pair p refers to; ties (NaN) dropped
+        hm = vecs.dropna().to_numpy()
+        corr = np.corrcoef(np.r_[hm[:, 0], 1 - hm[:, 0]],
+                           np.r_[hm[:, 1], 1 - hm[:, 1]])[0, 1]
+        sf.suptitle(f'{sub[id_col].nunique()} {MODEL_TITLES.get(g, g)} ppts\n(r = {corr:.2f})', fontsize=10)
+
+        axs[i] = sf.subplots(1, 2, sharey=True)
+        for j, (col, title) in enumerate([(data_col, 'Human'), (model_col, 'Model')]):
+            ax = axs[i, j]
+            im = ax.imshow(vecs[[col]].to_numpy(), aspect='auto', cmap=cmap,
+                           vmin=0, vmax=1, interpolation='nearest',
+                           
+                           )
+            ax.set_xticks([])
+            ax.set_yticks(range(n_t), trials, fontsize=7)
+            if not (i == 0 and j == 0 and not show_pairs):
+                ax.tick_params(left=False, labelleft=False)
+            ax.set_title(title, fontsize=9)
+    if not show_pairs:
+        axs[0, 0].set_ylabel('Trial ID')
+
+    cax = sfigs[-1].subplots()
+    cax.axis('off')
+    sfigs[-1].colorbar(im, ax=cax, label=cbar_label, shrink=0.6, fraction=0.3)
+
+    if not show_pairs:
+        return fig, axs
+
+    sf = sfigs[0]
+    sf.suptitle('more vs fewer\npresses', fontsize=10)
+    gax = sf.subplots()
+    gax.set_title(' ', fontsize=9)  # match the heatmaps' title height
+    gax.set_xticks([])
+    gax.set_yticks((n_t - 0.5 - np.arange(n_t)) / n_t, trials, fontsize=7)
+    gax.set_ylim(0, 1)
+    gax.set_yticks([])
+    for s in gax.spines.values():
+        s.set_visible(False)
+    for k, t in enumerate(trials):
+        ## inset k spans heatmap row k (row 0 at the top)
+        iax = gax.inset_axes([0, 1 - (k + 1) / n_t, 1, 1 / n_t])
+        _draw_room_pair_glyphs(iax, pairs[t], cmap, action_colors=action_colors,
+                               labels=glyph_labels)
+    return fig, axs, gax
+
+
 def plot_pareto(x,y,idx, axis_labels):
     fx, fy = x[idx], y[idx]
     o = np.argsort(fx)                        # left to right for plotting
@@ -1335,3 +1730,73 @@ def plot_pareto(x,y,idx, axis_labels):
     ax.set_title(f"Pareto front ({len(fx)} points of {len(x):,})")
     ax.legend()
     plt.show()
+
+
+def plot_ell_weighting(df_fits, mode='best', agent_types=('emp_lo', 'emp_hi'),
+                       compare_models=None, metric='BIC', emp_type='emp',
+                       colors=None, id_col='id', n_grid=201,
+                       figsize=(4.5, 4.5), ax=None):
+    """Plot each participant's fitted probability weighting, p -> p**ell,
+    with p = p_max(k|h) on the x-axis, split into two groups (red = low ell,
+    blue = high ell by default). `mode` sets how participants are grouped:
+
+    - 'best': for each model in `agent_types` (default emp_lo / emp_hi),
+      plot the ell fitted under that model for participants it fits best,
+      i.e. lowest `metric` among `compare_models` (default: `agent_types`
+      themselves, so each participant goes to whichever fits them better).
+    - 'emp': plot every participant's ell fitted under the single
+      `emp_type` model (default 'emp'), grouped by whether that ell is
+      < 1 (red) or >= 1 (blue).
+
+    One thin, translucent line per participant, plus a thick line for each
+    group mean in the same colour. The group mean uses the geometric mean of
+    ell, exp(mean(log ell)), since ell is fit in log space and this keeps the
+    mean curve a member of the p**ell family. ell < 1 bows the curve above
+    the identity (concave: small probabilities inflated); ell > 1 bows it
+    below (convex). The identity (ell = 1) is drawn dashed for reference.
+    Returns (fig, ax).
+    """
+    if colors is None:
+        colors = {'lo': 'red', 'hi': 'blue'}
+
+    ## groups: list of (label, colour, ells)
+    if mode == 'best':
+        if compare_models is None:
+            compare_models = agent_types
+        d = df_fits.loc[df_fits['agent_type'].isin(compare_models)]
+        best = d.loc[d.groupby(id_col)[metric].idxmin()]
+        groups = [(m, colors[['lo', 'hi'][i]],
+                   best.loc[best['agent_type'] == m, 'ell'].dropna().to_numpy(float))
+                  for i, m in enumerate(agent_types)]
+    elif mode == 'emp':
+        ells = (df_fits.loc[df_fits['agent_type'] == emp_type]
+                .drop_duplicates(subset=id_col)['ell'].dropna().to_numpy(float))
+        groups = [(fr'{emp_type}, $\ell < 1$', colors['lo'], ells[ells < 1]),
+                  (fr'{emp_type}, $\ell \geq 1$', colors['hi'], ells[ells >= 1])]
+    else:
+        raise ValueError(f"mode must be 'best' or 'emp', got {mode!r}")
+
+    if ax is None:
+        fig, ax = plt.subplots(figsize=figsize)
+    else:
+        fig = ax.figure
+
+    p = np.linspace(0, 1, n_grid)
+    ax.plot(p, p, 'k--', lw=1, label=r'$\ell = 1$')
+
+    for label, c, ells in groups:
+        if len(ells) == 0:
+            continue
+        for ell in ells:
+            ax.plot(p, p ** ell, color=c, lw=0.8, alpha=0.25)
+        ell_mean = np.exp(np.mean(np.log(ells)))
+        ax.plot(p, p ** ell_mean, color=c, lw=3,
+                label=fr'{label}: $\bar\ell$ = {ell_mean:.2f} (n = {len(ells)})')
+
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1)
+    ax.set_aspect('equal')
+    ax.set_xlabel(r'$p_{\max}(k \mid h)$')
+    ax.set_ylabel(r'$p_{\max}(k \mid h)^{\ell}$')
+    ax.legend(frameon=False, fontsize=8, loc='upper left')
+    return fig, ax
