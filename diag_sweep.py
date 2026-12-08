@@ -68,6 +68,9 @@ def main():
         parser.add_argument('--max_split', type=int, default=None,
                             help="--known_rooms only: most outcomes an arm's transitions split over "
                                  "(default: n_outcomes).")
+        parser.add_argument('--known_pairing', default='max_one', choices=['one', 'max_one', 'any'],
+                            help="--known_rooms only: known rooms per tuple: 'one' exactly one (the rest "
+                                 "observed), 'max_one' at most one, 'any' no limit.")
         parser.add_argument('--min_split', type=int, default=1,
                             help="--known_rooms only: fewest outcomes an arm's transitions split over; "
                                  "0 allows dead buttons that lead nowhere (at least one button always works).")
@@ -107,6 +110,7 @@ def run_one(args):
         if args.known_rooms:
             stem += '_known' + ('' if args.max_split is None else f'_split{args.max_split}')
             stem += '_dead' if args.min_split == 0 else ''
+            stem += '' if args.known_pairing == 'one' else f'_{args.known_pairing}'
     stem += f'_{args.target}'
     stem += f'_{args.ell_prior}'
     if args.emp_type != ['emp']:
@@ -139,6 +143,7 @@ def run_one(args):
             n_room_samples=getattr(args, 'n_room_samples', None),
             known_rooms=getattr(args, 'known_rooms', False), max_split=getattr(args, 'max_split', None),
             min_split=getattr(args, 'min_split', 1),
+            known_pairing=getattr(args, 'known_pairing', 'one'),
             repeats=args.repeats, max_branches=args.max_branches,
             normalise_q=args.normalise_q,
         )
@@ -161,6 +166,7 @@ def run_one(args):
         n_room_samples=getattr(args, 'n_room_samples', None),
         known_rooms=getattr(args, 'known_rooms', False), max_split=getattr(args, 'max_split', None),
         min_split=getattr(args, 'min_split', 1),
+        known_pairing=getattr(args, 'known_pairing', 'one'),
         normalise_q=args.normalise_q,
     )
     return stem, df_diag
