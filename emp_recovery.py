@@ -1,5 +1,5 @@
 from emp_runners import gen_arms, gen_rooms, fit_emp, emp_ell_bounds, log_ell_prior
-from emp_utils import canonical_states, canonical_count_matrix, array_to_hist, canonicalise_histories, top_n_pareto, pareto_front_idx
+from emp_utils import KNOWN_PREFIX, canonical_states, canonical_count_matrix, array_to_hist, canonicalise_histories, top_n_pareto, pareto_front_idx
 import pandas as pd
 import numpy as np
 from tqdm import tqdm
@@ -32,13 +32,19 @@ def load_diag_histories(args, term):
     `--normalise_q [prior|analytic|analytic_max]` reads the matching `diag_sweep.py --normalise_q`
     output instead, i.e. trials scored with the emp Q-values normalised.
 
-    Returns a list of histories, each `(((arm, outcome), count), ...)`, or for
-    rooms a list of tuples of them.
+    `--known_rooms` (rooms only, with `--max_split`, `--min_split` and
+    `--known_pairing`) reads the matching `diag_sweep.py --known_rooms` output.
+
+    Returns (histories, known). histories is a list of histories, each
+    `(((arm, outcome), count), ...)`, or for rooms a list of tuples of them;
+    known is None for arms, and for rooms, per tuple, which rooms are KNOWN
+    (their `history_str_{r}` starts with 'known:'; the history is then the
+    room's 0/1 support matrix).
     """
     rooms = args.expt == 'rooms'
     if rooms:
         path = (f'useful_saves/diag/{args.expt}/{args.n_arms}arms_{args.n_outcomes}outcomes_'
-                f'{args.n_trials}trials_{term}_{args.n_AFC}AFC_{args.diag_target}_{args.ell_prior}')
+                f'{args.n_trials}trials_{term}_{args.n_AFC}AFC{known_suffix(args)}_{args.diag_target}_{args.ell_prior}')
     else:
         path = (f'useful_saves/diag/{args.expt}/{args.n_arms}arms_{args.n_outcomes}outcomes_'
                 f'{args.n_trials}trials_{term}_{args.diag_target}_{args.ell_prior}')
@@ -99,10 +105,22 @@ def load_diag_histories(args, term):
         n_AFC = sum(c.startswith('history_') and c[len('history_'):].isdigit() for c in sel.columns)
         if n_AFC != args.n_AFC:
             raise ValueError(f'{path} has {n_AFC}-AFC tuples, but --n_AFC={args.n_AFC} was requested')
-        return [tuple(ast.literal_eval(row[f'history_{r}']) for r in range(n_AFC))
-                for _, row in sel.iterrows()]
+        histories = [tuple(ast.literal_eval(row[f'history_{r}']) for r in range(n_AFC))
+                     for _, row in sel.iterrows()]
+        known = [tuple(str(row[f'history_str_{r}']).startswith(KNOWN_PREFIX) for r in range(n_AFC))
+                 for _, row in sel.iterrows()]
+        return histories, known
 
-    return [ast.literal_eval(h) for h in sel['history']]
+    return [ast.literal_eval(h) for h in sel['history']], None
+
+
+def known_suffix(args):
+    """The filename part `diag_sweep.py` adds for its known-rooms options ('' without --known_rooms)."""
+    if not getattr(args, 'known_rooms', False):
+        return ''
+    return ('_known' + ('' if args.max_split is None else f'_split{args.max_split}')
+            + ('_dead' if args.min_split == 0 else '')
+            + ('' if args.known_pairing == 'one' else f'_{args.known_pairing}'))
 
 
 def main():
@@ -160,6 +178,13 @@ def main():
 
     ## room task
     parser.add_argument('--n_AFC', type=int, default=2)
+    parser.add_argument('--known_rooms', action='store_true',
+                        help="Use the diagnostic tuples of `diag_sweep.py --known_rooms`, which may "
+                             "include KNOWN rooms (true transitions given); with the same --max_split, "
+                             "--min_split and --known_pairing as that sweep.")
+    parser.add_argument('--max_split', type=int, default=None)
+    parser.add_argument('--min_split', type=int, default=1)
+    parser.add_argument('--known_pairing', default='one', choices=['one', 'max_one', 'any'])
 
     parser.add_argument('--diag_target', choices=['model', 'ell'], default='model')
     parser.add_argument('--diag_source', choices=['ranked', 'greedy'], default='ranked',
@@ -183,6 +208,8 @@ def main():
 
     ## rooms task: every choice is between preset histories, and all of it is scored
     rooms = args.expt == 'rooms'
+    if args.known_rooms and not rooms:
+        parser.error('--known_rooms needs --expt rooms')
     if rooms:
         args.preset_histories = True
     init_t = 0 if args.preset_histories else args.init_t
@@ -191,7 +218,7 @@ def main():
     if rooms:
         stem = (f'useful_saves/recovery/{args.expt}/{args.n_arms}arms_{args.n_outcomes}outcomes_'
                 f'{args.n_trials}trials_{args.n_sims}sims_'
-                f'{args.alpha}alpha_{args.cost}cost_{term}_{args.n_AFC}AFC_{args.n_rooms}rooms_{args.diag_target}target')
+                f'{args.alpha}alpha_{args.cost}cost_{term}_{args.n_AFC}AFC{known_suffix(args)}_{args.n_rooms}rooms_{args.diag_target}target')
     else:
         stem = (f'useful_saves/recovery/{args.expt}/{args.n_arms}arms_{args.n_outcomes}outcomes_'
                 f'{args.n_trials}trials_{args.n_sims}sims_{args.horizon}h_'
@@ -233,7 +260,7 @@ def main():
 
         ## load preset histories with the largest diagnosticity scores
         if args.preset_histories:
-            diag_histories = load_diag_histories(args, term)
+            diag_histories, diag_known = load_diag_histories(args, term)
             print(f'  - Diagnosticity target: {args.diag_target}')
             if args.diag_source == 'greedy':
                 print(f'  - Greedy set of {args.top_n} trials '
@@ -244,12 +271,13 @@ def main():
                       f'({len(set(diag_histories))} distinct) cycled to {args.n_rooms} rooms')
             if rooms:
                 print(f'  - Loaded {len(diag_histories)} diagnostic {args.n_AFC}-AFC tuples '
-                      f'(lengths {sorted({sum(c for _, c in h) for hs in diag_histories for h in hs})})')
+                      f'(observed lengths {sorted({sum(c for _, c in h) for hs, kn in zip(diag_histories, diag_known) for h, k in zip(hs, kn) if not k})}, '
+                      f'{sum(map(sum, diag_known))} known rooms)')
             else:
                 print(f'  - Loaded {len(diag_histories)} diagnostic histories '
                       f'(lengths {sorted({sum(c for _, c in h) for h in diag_histories})})')
         else:
-            diag_histories = None
+            diag_histories, diag_known = None, None
 
         # Define the worker function
         def _gen_single_sim(sim_id, args, agent_type, rng):
@@ -288,6 +316,7 @@ def main():
                     beta=beta,
                     termination_arm=args.termination_arm,
                     diag_histories=diag_histories,
+                    diag_known=diag_known,
                     agent_alpha=agent_alpha,
                 )
             else:
@@ -345,7 +374,8 @@ def main():
         if rooms:
             df_sim['n_AFC'] = args.n_AFC
 
-        # Reorder columns so that 'subject_id' is first
+        # Reorder columns so that 'id' (the sim's subject_id) is first
+        df_sim = df_sim.rename(columns={'subject_id': 'id'})
         cols = df_sim.columns.tolist()
         cols = ['id'] + [c for c in cols if c != 'id']
         df_sim = df_sim[cols]

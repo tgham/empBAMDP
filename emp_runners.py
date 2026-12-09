@@ -420,7 +420,7 @@ def gen_arms(n_arms, n_outcomes, n_trials, n_rooms, alpha, ell, cost, horizon, t
 
 
 ## generate a single synthetic dataset for the rooms task, i.e. an ell agent choosing between n_AFC belief states
-def gen_rooms(n_arms, n_outcomes, n_trials, n_rooms, alpha, ell, cost, horizon=None, termination_arm=True, diag_histories=None, beta=1.0, greedy=False, seed=None, agent_alpha=None):
+def gen_rooms(n_arms, n_outcomes, n_trials, n_rooms, alpha, ell, cost, horizon=None, termination_arm=True, diag_histories=None, beta=1.0, greedy=False, seed=None, agent_alpha=None, diag_known=None):
     """Generate synthetic data from an agent choosing between preset belief states.
 
     Each of the `n_rooms` choices is between one tuple of `diag_histories`, with
@@ -428,6 +428,11 @@ def gen_rooms(n_arms, n_outcomes, n_trials, n_rooms, alpha, ell, cost, horizon=N
     belief state, as in `_diag_model_row`. `n_trials` and `horizon` are unused,
     and kept only so the signature mirrors `gen_arms`. `agent_alpha` is the
     concentration the agent infers with, as in `gen_arms` (default: `alpha`).
+
+    `diag_known` parallels `diag_histories`: per tuple, which rooms are KNOWN
+    (true transitions given; the history is then the room's 0/1 support matrix,
+    see `known_room_states`). None means every room is observed. Saved as
+    `room_known_{k}`, with `t_{k}` = NaN for known rooms.
     """
     if agent_alpha is None:
         agent_alpha = alpha
@@ -447,13 +452,15 @@ def gen_rooms(n_arms, n_outcomes, n_trials, n_rooms, alpha, ell, cost, horizon=N
 
         ## seed each room's belief with its preset history
         histories = diag_histories[r % len(diag_histories)]
+        known = ((False,) * len(histories) if diag_known is None
+                 else tuple(diag_known[r % len(diag_known)]))
         counts_array = np.zeros((len(histories), n_arms, n_outcomes), dtype=int)
         for k, history_k in enumerate(histories):
             for (a_obs, o_obs), c in history_k:
                 counts_array[k, a_obs, o_obs] += c
 
         ## compute Q = emp of each room's belief state
-        Q = np.array([agent.leaf_value(C)[0] for C in counts_array])
+        Q = np.array([agent.leaf_value(C, known=kn)[0] for C, kn in zip(counts_array, known)])
         probs = _softmax(Q*beta)
 
         ## select room
@@ -473,12 +480,13 @@ def gen_rooms(n_arms, n_outcomes, n_trials, n_rooms, alpha, ell, cost, horizon=N
         sim_out['action'].append(action)
         for k, history_k in enumerate(histories):
             sim_out[f'room_history_{k}'].append(repr(history_k))
-            sim_out[f't_{k}'].append(int(counts_array[k].sum()))
+            sim_out[f'room_known_{k}'].append(bool(known[k]))
+            sim_out[f't_{k}'].append(np.nan if known[k] else int(counts_array[k].sum()))
             sim_out[f'Q_{k}'].append(Q[k])
             sim_out[f'p_{k}'].append(probs[k])
 
         ## score chosen room on current probability of reward - i.e. emp_1
-        ell_1 = ell_1_agent.leaf_value(counts_array[action])[0]
+        ell_1 = ell_1_agent.leaf_value(counts_array[action], known=known[action])[0]
         sim_out['ell_1'].append(ell_1)
 
     ## add info to dict about params
@@ -2584,7 +2592,11 @@ def _rooms_from_df(df_ppt):
     states on offer.
 
     In the rooms task each room is a single choice between the `n_AFC` belief
-    states in its `room_history_{k}` columns.
+    states in its `room_history_{k}` columns. A `room_known_{k}` column marks a
+    KNOWN room, whose history is its 0/1 support matrix (see `known_room_states`);
+    without that column (older data) every room is observed.
+
+    Returns (counts_array, known, action) per choice.
     """
     n_arms = int(df_ppt['n_arms'].values[0])
     n_outcomes = int(df_ppt['n_outcomes'].values[0])
@@ -2595,12 +2607,16 @@ def _rooms_from_df(df_ppt):
     rooms = []
     for _, row in df.iterrows():
         counts_array = np.zeros((n_AFC, n_arms, n_outcomes), dtype=int)
+        known = np.zeros(n_AFC, dtype=bool)
         for k in range(n_AFC):
             counts = _counts_from_preset(row[f'room_history_{k}'], n_arms, n_outcomes)
             if counts is not None:
                 counts_array[k] = counts
+            v = row.get(f'room_known_{k}', False)
+            known[k] = bool(v) if pd.notna(v) and str(v) != 'False' else False
         rooms.append((
             counts_array,
+            known,
             int(row['action']),
         ))
     return rooms
@@ -2624,10 +2640,10 @@ def _nll_from_rooms(rooms, design, ell, beta, alpha=None, trial_log_probs=None):
     betas = np.atleast_1d(np.asarray(beta, dtype=float))
 
     NLL = np.zeros((agent.n_params, len(betas)))
-    for counts_array, action in rooms:
+    for counts_array, known, action in rooms:
 
-        ## Q = emp of each room's belief state, (n_ell, n_AFC)
-        Q = np.stack([agent.leaf_value(counts) for counts in counts_array], axis=-1)
+        ## Q = emp of each room's belief state (or of its true transitions, if known), (n_ell, n_AFC)
+        Q = np.stack([agent.leaf_value(counts, known=kn) for counts, kn in zip(counts_array, known)], axis=-1)
         log_probs = log_softmax(Q[:, None, :] * betas[None, :, None], axis=-1) ## (n_ell, n_beta, n_AFC)
         if trial_log_probs is not None:
             trial_log_probs.append((log_probs, action))
