@@ -175,6 +175,13 @@ def known_room_states(n_arms, n_outcomes, max_split=None, min_split=1):
     may overlap between arms. Returns (t, S, canon_counts, history_str, orbit_size)
     tuples in the layout of `canonical_states`, with t = NaN (no observations),
     history_str = KNOWN_PREFIX + the support's label, and the orbit of the matrix.
+
+    REDUNDANT ROOMS are dropped: a known room's value depends only on the multiset of
+    m_o = max_a p(o|a) (Emp_ell = sum_o m_o^ell; info is always 1), so rooms with
+    the same sorted m are equivalent for every agent and every ell -- e.g. blue -> up
+    with red dead, and blue and red both -> up; or, with 3+ arms, a button dominated
+    by the others. Of each such class the room with the fewest (a, o) transitions is
+    kept (ties: the first in enumeration order).
     """
     max_split = n_outcomes if max_split is None else int(max_split)
     supports = [s for k in range(int(min_split), max_split + 1)
@@ -189,8 +196,16 @@ def known_room_states(n_arms, n_outcomes, max_split=None, min_split=1):
         canon_S, key = canonical_count_matrix(S)
         seen.setdefault(key, canon_S)
 
-    tasks = []
+    ## one room per empowerment-equivalence class: same sorted max_a p(o|a)
+    reps = {}
     for canon_S in seen.values():
+        P = canon_S / np.maximum(canon_S.sum(axis=1, keepdims=True), 1)
+        key = tuple(np.sort(np.round(P.max(axis=0), 12)))
+        if key not in reps or canon_S.sum() < reps[key].sum():
+            reps[key] = canon_S
+
+    tasks = []
+    for canon_S in reps.values():
         canon_counts, label = array_to_hist(canon_S, n_arms, n_outcomes)
         tasks.append((np.nan, canon_S, canon_counts, KNOWN_PREFIX + label, orbit_size(canon_S)))
     return tasks
